@@ -272,3 +272,14 @@ class SshKeyException implements Exception {
   @override
   String toString() => message;
 }
+
+/// Whether a failed connection attempt may succeed if simply tried again.
+///
+/// Network trouble (refused, unreachable, timed out, reset) usually clears up
+/// on its own. A rejected password or key, an unusable private key, or a
+/// host-key refusal fail the same way every time, and retrying them only
+/// hammers the server — enough failed logins can get the client IP banned.
+bool isTransientConnectError(Object error) =>
+    error is! SSHAuthError &&
+    error is! SSHHostkeyError &&
+    error is! SshKeyException;

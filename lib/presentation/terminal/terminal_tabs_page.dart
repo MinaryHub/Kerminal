@@ -3,6 +3,7 @@ import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -14,6 +15,10 @@ import 'host_key_prompt.dart';
 import 'session_palette.dart';
 import 'terminal_session_view.dart';
 import 'user_info_prompt.dart';
+import 'workspace_shortcuts.dart';
+
+final bool _applePlatform = defaultTargetPlatform == TargetPlatform.macOS ||
+    defaultTargetPlatform == TargetPlatform.iOS;
 
 /// Below this width the workspace switches to the phone layout: the host list
 /// becomes a drawer (a 300px sidebar would swallow the screen) and the tabs get
@@ -47,6 +52,15 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
 
   int _index = 0;
   bool _sidebarVisible = true;
+
+  /// The host list's search box, focused by ⌘T / Ctrl+Shift+T.
+  final _searchFocus = FocusNode(debugLabel: 'host search');
+
+  @override
+  void dispose() {
+    _searchFocus.dispose();
+    super.dispose();
+  }
 
   GlobalKey _tabKey(String id) => _tabKeys.putIfAbsent(id, () => GlobalKey());
 
@@ -109,9 +123,17 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
     final index = _index.clamp(0, sessions.length - 1);
     final compact = MediaQuery.sizeOf(context).width < _kCompactWidth;
 
-    return compact
-        ? _compactLayout(sessions, index)
-        : _wideLayout(sessions, index);
+    // Catches the tab shortcuts while focus is outside a terminal (sidebar,
+    // tab strip). Inside one, the terminal forwards them via onWorkspaceKey
+    // before it can turn them into input.
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: _onWorkspaceKey,
+      child: compact
+          ? _compactLayout(sessions, index)
+          : _wideLayout(sessions, index),
+    );
   }
 
   // ---------------------------------------------------------------- layouts
@@ -125,6 +147,7 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
         child: SafeArea(
           child: HostListView(
             navigateAfterConnect: false,
+            searchFocusNode: _searchFocus,
             onConnected: () {
               _scaffoldKey.currentState?.closeDrawer();
               _select(ref.read(sessionsProvider).length - 1);
@@ -201,8 +224,8 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
       ),
       // A quick sideways swipe across the terminal switches tabs.
       body: _SwipeToSwitch(
-        onNext: () => _onTabCommand(TabCommand.next),
-        onPrevious: () => _onTabCommand(TabCommand.previous),
+        onNext: () => _cycle(1),
+        onPrevious: () => _cycle(-1),
         child: _terminalStack(sessions, index),
       ),
     );
@@ -246,6 +269,7 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
               width: 300,
               child: HostListView(
                 navigateAfterConnect: false,
+                searchFocusNode: _searchFocus,
                 onConnected: () =>
                     _select(ref.read(sessionsProvider).length - 1),
               ),
@@ -268,27 +292,17 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
             session: sessions[i],
             accent: sessionAccent(i),
             active: i == index,
-            onTabCommand: _onTabCommand,
+            onWorkspaceKey: _onWorkspaceKey,
           ),
       ],
     );
   }
 
-  void _onTabCommand(TabCommand command) {
-    final sessions = ref.read(sessionsProvider);
-    if (sessions.isEmpty) return;
-    final n = sessions.length;
-    final index = _index.clamp(0, n - 1);
-    switch (command) {
-      case TabCommand.next:
-        if (n > 1) _select((index + 1) % n);
-      case TabCommand.previous:
-        if (n > 1) _select((index - 1 + n) % n);
-      case TabCommand.close:
-        _close(sessions[index].id, n);
-      case TabCommand.duplicate:
-        _duplicate(sessions[index]);
-    }
+  /// Moves [step] tabs along, wrapping around (swipe, Ctrl+Tab, ⌘⇧]).
+  void _cycle(int step) {
+    final n = ref.read(sessionsProvider).length;
+    if (n < 2) return;
+    _select((_index.clamp(0, n - 1) + step) % n);
   }
 
   // ------------------------------------------------------------------- tabs
@@ -411,6 +425,59 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
 
   // ----------------------------------------------------------------- actions
 
+  /// Tab shortcuts: new connection, close, next/previous, jump to 1…9.
+  KeyEventResult _onWorkspaceKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    final command = resolveWorkspaceShortcut(
+      event.logicalKey,
+      apple: _applePlatform,
+      meta: keyboard.isMetaPressed,
+      control: keyboard.isControlPressed,
+      shift: keyboard.isShiftPressed,
+      alt: keyboard.isAltPressed,
+    );
+    if (command == null) return KeyEventResult.ignored;
+    final sessions = ref.read(sessionsProvider);
+    if (sessions.isEmpty) return KeyEventResult.ignored;
+
+    // Only cycling repeats while held: a held ⌘W must not close tab after tab.
+    if (event is KeyRepeatEvent && command is! CycleTab) {
+      return KeyEventResult.handled;
+    }
+    final index = _index.clamp(0, sessions.length - 1);
+    switch (command) {
+      case NewConnection():
+        _focusHostSearch();
+      case CloseTab():
+        _close(sessions[index].id, sessions.length);
+      case CycleTab(:final step):
+        _cycle(step);
+      case DuplicateTab():
+        _duplicate(sessions[index]);
+      case SelectTab(index: final target):
+        final i = target ?? sessions.length - 1;
+        if (i < sessions.length) _select(i);
+    }
+    return KeyEventResult.handled;
+  }
+
+  /// Brings up the host list (sidebar or drawer) with the cursor in its search
+  /// box: type a few letters, Enter, and the server opens in a new tab.
+  void _focusHostSearch() {
+    final compact = MediaQuery.sizeOf(context).width < _kCompactWidth;
+    if (compact) {
+      _scaffoldKey.currentState?.openDrawer();
+    } else if (!_sidebarVisible) {
+      setState(() => _sidebarVisible = true);
+    }
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocus.requestFocus();
+    });
+  }
+
   /// Reorders tabs while keeping the currently selected session selected.
   void _reorder(int from, int to) {
     final sessions = ref.read(sessionsProvider);
@@ -452,6 +519,8 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
               child: const Text('Cancel'),
             ),
             FilledButton(
+              // Focused, so ⌘W then Enter closes; Esc still cancels.
+              autofocus: true,
               onPressed: () => Navigator.pop(context, true),
               child: const Text('Close'),
             ),

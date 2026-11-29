@@ -64,22 +64,14 @@ final Map<ShortcutActivator, Intent>? _terminalShortcuts =
 
 const _defaultFontSize = 14.0;
 
-/// Tab actions a terminal's keyboard shortcuts can ask its page for.
-enum TabCommand { next, previous, close, duplicate }
-
 class TerminalSessionView extends ConsumerStatefulWidget {
   const TerminalSessionView({
     required this.session,
     this.accent = Colors.teal,
     this.active = false,
-    this.onTabCommand,
+    this.onWorkspaceKey,
     super.key,
   });
-
-  /// Handles tab shortcuts (switch, close, duplicate). The terminal has the
-  /// keyboard focus, so they have to be caught here before the shell gets
-  /// them.
-  final ValueChanged<TabCommand>? onTabCommand;
 
   final TerminalSession session;
 
@@ -90,6 +82,10 @@ class TerminalSessionView extends ConsumerStatefulWidget {
   /// Whether this is the currently selected tab. When it flips to true the
   /// terminal grabs keyboard focus so the user can type immediately.
   final bool active;
+
+  /// Tab shortcuts (⌘T, ⌘W, ⌘1…9 …) from the workspace. Given first refusal on
+  /// every key so the terminal never swallows them.
+  final FocusOnKeyEventCallback? onWorkspaceKey;
 
   @override
   ConsumerState<TerminalSessionView> createState() =>
@@ -126,13 +122,11 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
   /// Ctrl (⌘ on Apple) with = / - / 0 makes the text larger, smaller, or the
   /// default size — the same keys as browsers and editors.
   KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
+    if (widget.onWorkspaceKey?.call(node, event) == KeyEventResult.handled) {
+      return KeyEventResult.handled;
+    }
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
-    }
-    final command = _tabCommandFor(event.logicalKey);
-    if (command != null && widget.onTabCommand != null) {
-      widget.onTabCommand!(command);
-      return KeyEventResult.handled;
     }
     final keyboard = HardwareKeyboard.instance;
     final modifier = defaultTargetPlatform == TargetPlatform.macOS
@@ -159,43 +153,6 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
-  }
-
-  /// Tab shortcuts, chosen not to collide with the shell:
-  ///   Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / Ctrl+PgUp  next / previous tab
-  ///   Ctrl+Shift+W  close tab    Ctrl+Shift+T  new tab to the same server
-  /// (plain Ctrl+W deletes a word in the shell, so it stays the shell's).
-  /// On macOS ⌘W / ⌘T and ⌘⇧] / ⌘⇧[ as in other Mac apps.
-  TabCommand? _tabCommandFor(LogicalKeyboardKey key) {
-    final kb = HardwareKeyboard.instance;
-    if (kb.isAltPressed) return null;
-    if (defaultTargetPlatform == TargetPlatform.macOS && kb.isMetaPressed) {
-      if (key == LogicalKeyboardKey.keyW && !kb.isShiftPressed) {
-        return TabCommand.close;
-      }
-      if (key == LogicalKeyboardKey.keyT && !kb.isShiftPressed) {
-        return TabCommand.duplicate;
-      }
-      if (kb.isShiftPressed && key == LogicalKeyboardKey.bracketRight) {
-        return TabCommand.next;
-      }
-      if (kb.isShiftPressed && key == LogicalKeyboardKey.bracketLeft) {
-        return TabCommand.previous;
-      }
-    }
-    if (!kb.isControlPressed) return null;
-    if (key == LogicalKeyboardKey.tab) {
-      return kb.isShiftPressed ? TabCommand.previous : TabCommand.next;
-    }
-    if (key == LogicalKeyboardKey.pageDown) return TabCommand.next;
-    if (key == LogicalKeyboardKey.pageUp) return TabCommand.previous;
-    if (kb.isShiftPressed && key == LogicalKeyboardKey.keyW) {
-      return TabCommand.close;
-    }
-    if (kb.isShiftPressed && key == LogicalKeyboardKey.keyT) {
-      return TabCommand.duplicate;
-    }
-    return null;
   }
 
   /// Shows or hides the on-screen keyboard. Reading output with half the
@@ -308,6 +265,16 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
         AnimatedBuilder(
           animation: _controller,
           builder: (context, _) {
+            if (_controller.retryPending) {
+              return _ReconnectBanner(
+                message: 'Connection lost. Reconnecting automatically… '
+                    '(attempt ${_controller.retryAttempt} of '
+                    '${SshTerminalController.retryDelays.length})',
+                onReconnect: _reconnect,
+                reconnectLabel: 'Reconnect now',
+                onStop: _controller.cancelAutoReconnect,
+              );
+            }
             switch (_controller.status) {
               case SshConnectionStatus.connecting:
                 return const LinearProgressIndicator(minHeight: 2);
@@ -477,10 +444,20 @@ class _TargetHeader extends StatelessWidget {
 }
 
 class _ReconnectBanner extends StatelessWidget {
-  const _ReconnectBanner({required this.message, required this.onReconnect});
+  const _ReconnectBanner({
+    required this.message,
+    required this.onReconnect,
+    this.reconnectLabel = 'Reconnect',
+    this.onStop,
+  });
 
   final String message;
   final VoidCallback onReconnect;
+  final String reconnectLabel;
+
+  /// Cancels a scheduled automatic reconnect; the Stop button shows only when
+  /// one is pending.
+  final VoidCallback? onStop;
 
   @override
   Widget build(BuildContext context) {
@@ -489,16 +466,27 @@ class _ReconnectBanner extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return MaterialBanner(
       backgroundColor: scheme.errorContainer,
-      leading: Icon(Icons.link_off, color: scheme.onErrorContainer),
+      leading: Icon(
+        onStop != null ? Icons.sync : Icons.link_off,
+        color: scheme.onErrorContainer,
+      ),
       content: Text(
-        '$message  Press Enter or tap Reconnect.',
+        '$message  Press Enter or tap $reconnectLabel.',
         style: TextStyle(color: scheme.onErrorContainer),
       ),
       actions: [
+        if (onStop != null)
+          TextButton(
+            onPressed: onStop,
+            style: TextButton.styleFrom(
+              foregroundColor: scheme.onErrorContainer,
+            ),
+            child: const Text('Stop'),
+          ),
         FilledButton.icon(
           onPressed: onReconnect,
           icon: const Icon(Icons.refresh, size: 18),
-          label: const Text('Reconnect'),
+          label: Text(reconnectLabel),
         ),
       ],
     );

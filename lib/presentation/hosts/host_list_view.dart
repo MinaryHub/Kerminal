@@ -28,10 +28,15 @@ class HostListView extends ConsumerStatefulWidget {
     super.key,
     this.navigateAfterConnect = true,
     this.onConnected,
+    this.searchFocusNode,
   });
 
   final bool navigateAfterConnect;
   final VoidCallback? onConnected;
+
+  /// Focus for the search box, so the terminal workspace can jump to it
+  /// (⌘T / Ctrl+Shift+T) to pick the next server from the keyboard.
+  final FocusNode? searchFocusNode;
 
   @override
   ConsumerState<HostListView> createState() => _HostListViewState();
@@ -79,6 +84,21 @@ class _HostListViewState extends ConsumerState<HostListView> {
         authKind: SshAuthKind.password,
       ),
     );
+  }
+
+  /// Enter in the search box: an address opens the quick-connect form; a
+  /// search that has narrowed to exactly one server connects to it, so ⌘T,
+  /// a few letters and Enter opens a tab without touching the mouse. Several
+  /// matches are ambiguous and do nothing.
+  void _submitSearch() {
+    if (parseAddress(_query) != null) {
+      _connectTyped();
+      return;
+    }
+    if (_query.trim().isEmpty) return;
+    final hosts = ref.read(hostsProvider).value ?? const <Host>[];
+    final matches = _grouped(hosts).values.expand((g) => g).toList();
+    if (matches.length == 1) _connect(matches.single);
   }
 
   Future<void> _confirmDelete(Host host) async {
@@ -209,6 +229,7 @@ class _HostListViewState extends ConsumerState<HostListView> {
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
           child: TextField(
+            focusNode: widget.searchFocusNode,
             decoration: InputDecoration(
               isDense: true,
               prefixIcon: const Icon(Icons.search),
@@ -218,7 +239,7 @@ class _HostListViewState extends ConsumerState<HostListView> {
               ),
             ),
             onChanged: (v) => setState(() => _query = v),
-            onSubmitted: (_) => _connectTyped(),
+            onSubmitted: (_) => _submitSearch(),
           ),
         ),
         Expanded(
