@@ -5,6 +5,31 @@ All notable changes to Kerminal are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [1.7.0]
+
+### Added
+- **자동 재연결**: 네트워크가 바뀌거나 서버가 재시작돼 연결이 끊기면 2초 → 4초 → 8초 →
+  15초 → 30초 → 30초 간격으로 최대 6번 다시 접속합니다. 스크롤 기록은 그대로입니다.
+  배너에서 **Reconnect now**로 바로 접속하거나 **Stop**으로 멈출 수 있습니다.
+  셸에서 `exit` 한 세션, 비밀번호·키가 틀린 경우는 다시 시도하지 않습니다.
+- **끊긴 연결에서 Enter = 다시 연결**.
+- **탭 단축키** (Mac은 ⌘, Windows·Linux는 Ctrl):
+  - 새 연결 ⌘T / Ctrl+Shift+T — 서버 목록 검색창으로 이동합니다. 검색 결과가
+    서버 하나로 좁혀지면 Enter로 바로 접속합니다.
+  - 같은 서버로 새 탭 ⌘⇧D / Ctrl+Shift+D
+  - 탭 닫기 ⌘W / Ctrl+Shift+W (연결 중이면 확인 창에서 Enter로 닫기)
+  - 탭 이동 ⌘1~8 / Ctrl+1~8, 마지막 탭 ⌘9 / Ctrl+9
+  - 다음·이전 탭 Ctrl+Tab · Ctrl+Shift+Tab, Mac은 ⌘⇧] · ⌘⇧[ 도, Windows·Linux는
+    Ctrl+PgDn · Ctrl+PgUp 도
+  - Ctrl+T · Ctrl+W · Ctrl+D 는 셸 키라 그대로 둡니다.
+- **휴대폰에서 좌우로 밀어 탭 전환**: 터미널을 빠르게 옆으로 밀면 다음/이전 탭으로 넘어갑니다.
+- **키보드 숨기기/보이기 버튼**: 툴바 오른쪽(스크롤 영역 맨 앞)에 있습니다. 출력을 읽을 때 키보드를 내려 보세요.
+
+### Changed
+- 연결이 끊긴 탭은 회색 점 대신 **끊김 아이콘**으로, 터미널 위 안내도 눈에 띄는 색과
+  **Reconnect** 버튼으로 바꿨습니다.
+- 텍스트를 선택하면 **붙여넣기 키 자리에 복사 키**가 나타납니다(툴바 폭이 좁은 휴대폰 대응).
+
 ## [1.6.3]
 
 ### Added

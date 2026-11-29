@@ -69,6 +69,7 @@ class TerminalSessionView extends ConsumerStatefulWidget {
     required this.session,
     this.accent = Colors.teal,
     this.active = false,
+    this.onWorkspaceKey,
     super.key,
   });
 
@@ -81,6 +82,10 @@ class TerminalSessionView extends ConsumerStatefulWidget {
   /// Whether this is the currently selected tab. When it flips to true the
   /// terminal grabs keyboard focus so the user can type immediately.
   final bool active;
+
+  /// Tab shortcuts (⌘T, ⌘W, ⌘1…9 …) from the workspace. Given first refusal on
+  /// every key so the terminal never swallows them.
+  final FocusOnKeyEventCallback? onWorkspaceKey;
 
   @override
   ConsumerState<TerminalSessionView> createState() =>
@@ -117,6 +122,9 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
   /// Ctrl (⌘ on Apple) with = / - / 0 makes the text larger, smaller, or the
   /// default size — the same keys as browsers and editors.
   KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
+    if (widget.onWorkspaceKey?.call(node, event) == KeyEventResult.handled) {
+      return KeyEventResult.handled;
+    }
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
@@ -145,6 +153,18 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  /// Shows or hides the on-screen keyboard. Reading output with half the
+  /// screen under the keyboard is the usual phone annoyance.
+  void _toggleKeyboard() {
+    final keyboardUp = View.of(context).viewInsets.bottom > 0;
+    if (keyboardUp) {
+      SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+    } else {
+      _focusNode.requestFocus();
+      SystemChannels.textInput.invokeMethod<void>('TextInput.show');
+    }
   }
 
   Future<void> _showTerminalMenu(Offset position) async {
@@ -245,6 +265,16 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
         AnimatedBuilder(
           animation: _controller,
           builder: (context, _) {
+            if (_controller.retryPending) {
+              return _ReconnectBanner(
+                message: 'Connection lost. Reconnecting automatically… '
+                    '(attempt ${_controller.retryAttempt} of '
+                    '${SshTerminalController.retryDelays.length})',
+                onReconnect: _reconnect,
+                reconnectLabel: 'Reconnect now',
+                onStop: _controller.cancelAutoReconnect,
+              );
+            }
             switch (_controller.status) {
               case SshConnectionStatus.connecting:
                 return const LinearProgressIndicator(minHeight: 2);
@@ -308,6 +338,7 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
           child: TerminalToolbar(
             terminal: _controller.terminal,
             selection: _selection,
+            onToggleKeyboard: _useHardwareKeyboard ? null : _toggleKeyboard,
           ),
         ),
       ],
@@ -413,22 +444,49 @@ class _TargetHeader extends StatelessWidget {
 }
 
 class _ReconnectBanner extends StatelessWidget {
-  const _ReconnectBanner({required this.message, required this.onReconnect});
+  const _ReconnectBanner({
+    required this.message,
+    required this.onReconnect,
+    this.reconnectLabel = 'Reconnect',
+    this.onStop,
+  });
 
   final String message;
   final VoidCallback onReconnect;
+  final String reconnectLabel;
+
+  /// Cancels a scheduled automatic reconnect; the Stop button shows only when
+  /// one is pending.
+  final VoidCallback? onStop;
 
   @override
   Widget build(BuildContext context) {
+    // Loud enough to notice at a glance: a dropped session that looks like a
+    // quiet one is how commands get typed into nothing.
+    final scheme = Theme.of(context).colorScheme;
     return MaterialBanner(
-      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
-      leading: const Icon(Icons.info_outline),
-      content: Text(message),
+      backgroundColor: scheme.errorContainer,
+      leading: Icon(
+        onStop != null ? Icons.sync : Icons.link_off,
+        color: scheme.onErrorContainer,
+      ),
+      content: Text(
+        '$message  Press Enter or tap $reconnectLabel.',
+        style: TextStyle(color: scheme.onErrorContainer),
+      ),
       actions: [
-        TextButton.icon(
+        if (onStop != null)
+          TextButton(
+            onPressed: onStop,
+            style: TextButton.styleFrom(
+              foregroundColor: scheme.onErrorContainer,
+            ),
+            child: const Text('Stop'),
+          ),
+        FilledButton.icon(
           onPressed: onReconnect,
           icon: const Icon(Icons.refresh, size: 18),
-          label: const Text('Try again'),
+          label: Text(reconnectLabel),
         ),
       ],
     );

@@ -1,6 +1,9 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -12,6 +15,10 @@ import 'host_key_prompt.dart';
 import 'session_palette.dart';
 import 'terminal_session_view.dart';
 import 'user_info_prompt.dart';
+import 'workspace_shortcuts.dart';
+
+final bool _applePlatform = defaultTargetPlatform == TargetPlatform.macOS ||
+    defaultTargetPlatform == TargetPlatform.iOS;
 
 /// Below this width the workspace switches to the phone layout: the host list
 /// becomes a drawer (a 300px sidebar would swallow the screen) and the tabs get
@@ -45,6 +52,15 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
 
   int _index = 0;
   bool _sidebarVisible = true;
+
+  /// The host list's search box, focused by ⌘T / Ctrl+Shift+T.
+  final _searchFocus = FocusNode(debugLabel: 'host search');
+
+  @override
+  void dispose() {
+    _searchFocus.dispose();
+    super.dispose();
+  }
 
   GlobalKey _tabKey(String id) => _tabKeys.putIfAbsent(id, () => GlobalKey());
 
@@ -107,9 +123,17 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
     final index = _index.clamp(0, sessions.length - 1);
     final compact = MediaQuery.sizeOf(context).width < _kCompactWidth;
 
-    return compact
-        ? _compactLayout(sessions, index)
-        : _wideLayout(sessions, index);
+    // Catches the tab shortcuts while focus is outside a terminal (sidebar,
+    // tab strip). Inside one, the terminal forwards them via onWorkspaceKey
+    // before it can turn them into input.
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: _onWorkspaceKey,
+      child: compact
+          ? _compactLayout(sessions, index)
+          : _wideLayout(sessions, index),
+    );
   }
 
   // ---------------------------------------------------------------- layouts
@@ -123,6 +147,7 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
         child: SafeArea(
           child: HostListView(
             navigateAfterConnect: false,
+            searchFocusNode: _searchFocus,
             onConnected: () {
               _scaffoldKey.currentState?.closeDrawer();
               _select(ref.read(sessionsProvider).length - 1);
@@ -197,7 +222,12 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
           ),
         ),
       ),
-      body: _terminalStack(sessions, index),
+      // A quick sideways swipe across the terminal switches tabs.
+      body: _SwipeToSwitch(
+        onNext: () => _cycle(1),
+        onPrevious: () => _cycle(-1),
+        child: _terminalStack(sessions, index),
+      ),
     );
   }
 
@@ -239,6 +269,7 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
               width: 300,
               child: HostListView(
                 navigateAfterConnect: false,
+                searchFocusNode: _searchFocus,
                 onConnected: () =>
                     _select(ref.read(sessionsProvider).length - 1),
               ),
@@ -261,9 +292,17 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
             session: sessions[i],
             accent: sessionAccent(i),
             active: i == index,
+            onWorkspaceKey: _onWorkspaceKey,
           ),
       ],
     );
+  }
+
+  /// Moves [step] tabs along, wrapping around (swipe, Ctrl+Tab, ⌘⇧]).
+  void _cycle(int step) {
+    final n = ref.read(sessionsProvider).length;
+    if (n < 2) return;
+    _select((_index.clamp(0, n - 1) + step) % n);
   }
 
   // ------------------------------------------------------------------- tabs
@@ -386,6 +425,59 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
 
   // ----------------------------------------------------------------- actions
 
+  /// Tab shortcuts: new connection, close, next/previous, jump to 1…9.
+  KeyEventResult _onWorkspaceKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    final command = resolveWorkspaceShortcut(
+      event.logicalKey,
+      apple: _applePlatform,
+      meta: keyboard.isMetaPressed,
+      control: keyboard.isControlPressed,
+      shift: keyboard.isShiftPressed,
+      alt: keyboard.isAltPressed,
+    );
+    if (command == null) return KeyEventResult.ignored;
+    final sessions = ref.read(sessionsProvider);
+    if (sessions.isEmpty) return KeyEventResult.ignored;
+
+    // Only cycling repeats while held: a held ⌘W must not close tab after tab.
+    if (event is KeyRepeatEvent && command is! CycleTab) {
+      return KeyEventResult.handled;
+    }
+    final index = _index.clamp(0, sessions.length - 1);
+    switch (command) {
+      case NewConnection():
+        _focusHostSearch();
+      case CloseTab():
+        _close(sessions[index].id, sessions.length);
+      case CycleTab(:final step):
+        _cycle(step);
+      case DuplicateTab():
+        _duplicate(sessions[index]);
+      case SelectTab(index: final target):
+        final i = target ?? sessions.length - 1;
+        if (i < sessions.length) _select(i);
+    }
+    return KeyEventResult.handled;
+  }
+
+  /// Brings up the host list (sidebar or drawer) with the cursor in its search
+  /// box: type a few letters, Enter, and the server opens in a new tab.
+  void _focusHostSearch() {
+    final compact = MediaQuery.sizeOf(context).width < _kCompactWidth;
+    if (compact) {
+      _scaffoldKey.currentState?.openDrawer();
+    } else if (!_sidebarVisible) {
+      setState(() => _sidebarVisible = true);
+    }
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocus.requestFocus();
+    });
+  }
+
   /// Reorders tabs while keeping the currently selected session selected.
   void _reorder(int from, int to) {
     final sessions = ref.read(sessionsProvider);
@@ -427,6 +519,8 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
               child: const Text('Cancel'),
             ),
             FilledButton(
+              // Focused, so ⌘W then Enter closes; Esc still cancels.
+              autofocus: true,
               onPressed: () => Navigator.pop(context, true),
               child: const Text('Close'),
             ),
@@ -644,10 +738,89 @@ class _StatusDot extends StatelessWidget {
       SshConnectionStatus.failed => Colors.red,
       _ => Colors.grey,
     };
+    // A dropped connection shows a broken-link icon, not just a grey dot:
+    // colour alone is easy to miss on a small tab.
+    if (status == SshConnectionStatus.failed ||
+        status == SshConnectionStatus.closed) {
+      return Icon(
+        Icons.link_off,
+        size: 14,
+        color: color,
+        semanticLabel: 'Disconnected',
+      );
+    }
     return Container(
       width: 9,
       height: 9,
       decoration: BoxDecoration(color: color, shape: BoxShape.circle),
     );
   }
+}
+
+/// Switches tabs on a quick horizontal swipe with one finger.
+///
+/// Watches raw pointers instead of joining the gesture arena, so the
+/// terminal's own scrolling, long-press selection and pinch keep working: a
+/// swipe must be short, fast and mostly sideways to count.
+class _SwipeToSwitch extends StatefulWidget {
+  const _SwipeToSwitch({
+    required this.onNext,
+    required this.onPrevious,
+    required this.child,
+  });
+
+  final VoidCallback onNext;
+  final VoidCallback onPrevious;
+  final Widget child;
+
+  @override
+  State<_SwipeToSwitch> createState() => _SwipeToSwitchState();
+}
+
+class _SwipeToSwitchState extends State<_SwipeToSwitch> {
+  static const _minDistance = 90.0;
+  static const _maxDrift = 40.0;
+  static const _maxDuration = Duration(milliseconds: 350);
+
+  int? _pointer;
+  Offset? _start;
+  DateTime? _startedAt;
+  int _down = 0;
+
+  void _onDown(PointerDownEvent e) {
+    _down++;
+    if (_down == 1 && e.kind == PointerDeviceKind.touch) {
+      _pointer = e.pointer;
+      _start = e.position;
+      _startedAt = DateTime.now();
+    } else {
+      _pointer = null; // A second finger: a pinch, not a swipe.
+    }
+  }
+
+  void _onUp(PointerUpEvent e) {
+    _down = (_down - 1).clamp(0, 1 << 20);
+    if (e.pointer != _pointer) return;
+    final start = _start!;
+    final elapsed = DateTime.now().difference(_startedAt!);
+    _pointer = null;
+    final d = e.position - start;
+    if (elapsed > _maxDuration) return;
+    if (d.dx.abs() < _minDistance || d.dy.abs() > _maxDrift) return;
+    // Content follows the finger: swiping left brings in the next tab.
+    d.dx < 0 ? widget.onNext() : widget.onPrevious();
+  }
+
+  void _onCancel(PointerCancelEvent e) {
+    _down = (_down - 1).clamp(0, 1 << 20);
+    if (e.pointer == _pointer) _pointer = null;
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+        onPointerDown: _onDown,
+        onPointerUp: _onUp,
+        onPointerCancel: _onCancel,
+        child: widget.child,
+      );
 }
