@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
 
+import 'snippets_sheet.dart';
 import 'terminal_clipboard.dart';
 
 /// A compact row of hard-to-type keys for the terminal (essential on mobile,
@@ -89,6 +90,13 @@ class _TerminalToolbarState extends State<TerminalToolbar> {
   void _onSelection() {
     final has = widget.selection?.selection != null;
     if (has != _hasSelection && mounted) setState(() => _hasSelection = has);
+  }
+
+  /// Types a saved command into the shell, without Enter.
+  Future<void> _openSnippets() async {
+    final text = await showSnippetsSheet(context);
+    if (text == null || text.isEmpty || !mounted) return;
+    _sendRaw(text);
   }
 
   Future<void> _copy() async {
@@ -286,6 +294,7 @@ class _TerminalToolbarState extends State<TerminalToolbar> {
       if (widget.onToggleKeyboard != null)
         _icon(Icons.keyboard_hide_outlined, 'Show or hide the keyboard',
             widget.onToggleKeyboard!),
+      _icon(Icons.bolt_outlined, 'Saved commands', _openSnippets),
       _key('←', 'Left', () => _tapKey(TerminalKey.arrowLeft), repeat: true),
       _key('→', 'Right', () => _tapKey(TerminalKey.arrowRight), repeat: true),
       _key('|', 'Pipe', () => _tapText('|')),
