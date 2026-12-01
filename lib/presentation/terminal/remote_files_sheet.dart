@@ -66,11 +66,54 @@ class _RemoteFilesPageState extends State<_RemoteFilesPage> {
     }
   }
 
+  /// Runs a transfer behind a dialog with a progress bar and a Cancel button.
+  /// Returns null when the user cancelled.
+  Future<T?> _withProgress<T>(
+    String title,
+    Future<T> Function(TransferProgress onProgress, TransferControl control)
+        transfer,
+  ) async {
+    final control = TransferControl();
+    final progress = ValueNotifier<(int, int?)>((0, null));
+    final dialog = showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _TransferDialog(
+        title: title,
+        progress: progress,
+        onCancel: control.cancel,
+      ),
+    );
+    try {
+      return await transfer((done, total) => progress.value = (done, total),
+          control);
+    } on TransferCancelled {
+      return null;
+    } finally {
+      if (mounted) Navigator.of(context, rootNavigator: true).pop();
+      await dialog;
+      progress.dispose();
+    }
+  }
+
   Future<void> _download(RemoteEntry entry) async {
     setState(() => _busy = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final data = await widget.sftp.readFile(entry.path);
+      final data = await _withProgress(
+        'Downloading ${entry.name}',
+        (onProgress, control) => widget.sftp.readFile(
+          entry.path,
+          onProgress: onProgress,
+          control: control,
+        ),
+      );
+      if (data == null) {
+        messenger.showSnackBar(
+          const SnackBar(content: Text('Download cancelled.')),
+        );
+        return;
+      }
       final saved = await _saveLocally(entry.name, data);
       messenger.showSnackBar(
         SnackBar(content: Text(saved == null ? 'Save cancelled.' : 'Saved to $saved')),
@@ -101,9 +144,32 @@ class _RemoteFilesPageState extends State<_RemoteFilesPage> {
       return location.path;
     }
     final dir = await getApplicationDocumentsDirectory();
-    final path = '${dir.path}/$name';
+    final path = await _freePath(dir.path, name);
     await XFile.fromData(data, name: name).saveTo(path);
     return path;
+  }
+
+  /// `dir/name`, or `dir/name (1).ext`, `(2)`… when that file exists, so a
+  /// download on a phone (where there is no save dialog) never silently
+  /// replaces an earlier one.
+  Future<String> _freePath(String dir, String name) async {
+    Future<bool> exists(String p) async {
+      try {
+        await XFile(p).length();
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    final dot = name.lastIndexOf('.');
+    final stem = dot > 0 ? name.substring(0, dot) : name;
+    final ext = dot > 0 ? name.substring(dot) : '';
+    var candidate = '$dir/$name';
+    for (var i = 1; await exists(candidate) && i < 1000; i++) {
+      candidate = '$dir/$stem ($i)$ext';
+    }
+    return candidate;
   }
 
   Future<void> _upload() async {
@@ -112,10 +178,52 @@ class _RemoteFilesPageState extends State<_RemoteFilesPage> {
     setState(() => _busy = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final data = await picked.readAsBytes();
       final target = RemotePath.join(_path, picked.name);
-      await widget.sftp.writeFile(target, data);
-      messenger.showSnackBar(SnackBar(content: Text('Uploaded ${picked.name}')));
+      if (await widget.sftp.exists(target)) {
+        if (!mounted) return;
+        final replace = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text('Replace "${picked.name}"?'),
+            content: const Text(
+              'A file with this name already exists in this folder on the '
+              'server.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Replace'),
+              ),
+            ],
+          ),
+        );
+        if (replace != true) return;
+      }
+      final total = await picked.length();
+      final done = await _withProgress(
+        'Uploading ${picked.name}',
+        (onProgress, control) async {
+          await widget.sftp.writeFile(
+            target,
+            picked.openRead(),
+            total: total,
+            onProgress: onProgress,
+            control: control,
+          );
+          return true;
+        },
+      );
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            done == true ? 'Uploaded ${picked.name}' : 'Upload cancelled.',
+          ),
+        ),
+      );
       await _open(_path);
     } on SftpFailure catch (e) {
       messenger.showSnackBar(SnackBar(content: Text(e.message)));
@@ -407,6 +515,61 @@ class _PathBar extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Progress for one transfer: a bar (indeterminate until the size is known),
+/// bytes done of total, and Cancel.
+class _TransferDialog extends StatelessWidget {
+  const _TransferDialog({
+    required this.title,
+    required this.progress,
+    required this.onCancel,
+  });
+
+  final String title;
+  final ValueListenable<(int, int?)> progress;
+  final VoidCallback onCancel;
+
+  static String _size(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
+      content: ValueListenableBuilder<(int, int?)>(
+        valueListenable: progress,
+        builder: (context, value, _) {
+          final (done, total) = value;
+          final fraction =
+              total != null && total > 0 ? (done / total).clamp(0.0, 1.0) : null;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              LinearProgressIndicator(value: fraction),
+              const SizedBox(height: 12),
+              Text(
+                total != null && total > 0
+                    ? '${_size(done)} of ${_size(total)}'
+                        ' · ${(fraction! * 100).toStringAsFixed(0)}%'
+                    : _size(done),
+              ),
+            ],
+          );
+        },
+      ),
+      actions: [
+        TextButton(onPressed: onCancel, child: const Text('Cancel')),
+      ],
     );
   }
 }

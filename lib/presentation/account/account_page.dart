@@ -273,6 +273,7 @@ class _UnlockViewState extends ConsumerState<_UnlockView> {
               ref.read(accountControllerProvider.notifier).signOut(),
           child: const Text('Sign out'),
         ),
+        const _DeleteAccountButton(),
       ],
     );
   }
@@ -328,6 +329,106 @@ class _SignedInView extends ConsumerWidget {
               ref.read(accountControllerProvider.notifier).signOut(),
           icon: const Icon(Icons.logout),
           label: const Text('Sign out'),
+        ),
+        const SizedBox(height: 24),
+        const _DeleteAccountButton(),
+      ],
+    );
+  }
+}
+
+/// Deletes the account after the user types DELETE. Offered in the app so a
+/// deletion request never has to go through a public GitHub issue.
+class _DeleteAccountButton extends ConsumerWidget {
+  const _DeleteAccountButton();
+
+  Future<void> _confirmAndDelete(BuildContext context, WidgetRef ref) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => const _DeleteAccountDialog(),
+    );
+    if (ok != true) return;
+    try {
+      await ref.read(accountControllerProvider.notifier).deleteAccount();
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Account deleted. Servers saved on this device were kept.',
+          ),
+        ),
+      );
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('$e')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final error = Theme.of(context).colorScheme.error;
+    return TextButton.icon(
+      onPressed: () => _confirmAndDelete(context, ref),
+      icon: Icon(Icons.delete_forever_outlined, color: error),
+      label: Text('Delete account…', style: TextStyle(color: error)),
+    );
+  }
+}
+
+class _DeleteAccountDialog extends StatefulWidget {
+  const _DeleteAccountDialog();
+
+  @override
+  State<_DeleteAccountDialog> createState() => _DeleteAccountDialogState();
+}
+
+class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
+  final _typed = TextEditingController();
+
+  @override
+  void dispose() {
+    _typed.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final confirmed = _typed.text.trim() == 'DELETE';
+    return AlertDialog(
+      title: const Text('Delete account?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'This permanently deletes, from the cloud: your profile and '
+            'encryption key, every server you synced and its history, and '
+            'your shares with others. Colleagues lose access to servers you '
+            'shared with them.\n\n'
+            'Servers saved on this device are kept. This cannot be undone.',
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _typed,
+            autofocus: true,
+            onChanged: (_) => setState(() {}),
+            decoration: const InputDecoration(
+              labelText: 'Type DELETE to confirm',
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: Theme.of(context).colorScheme.error,
+            foregroundColor: Theme.of(context).colorScheme.onError,
+          ),
+          onPressed: confirmed ? () => Navigator.pop(context, true) : null,
+          child: const Text('Delete'),
         ),
       ],
     );

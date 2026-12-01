@@ -33,6 +33,23 @@ class SftpFailure implements Exception {
   String toString() => message;
 }
 
+/// Lets the UI stop a running transfer.
+class TransferControl {
+  bool _cancelled = false;
+  bool get isCancelled => _cancelled;
+  void cancel() => _cancelled = true;
+}
+
+/// Thrown when a transfer was stopped through its [TransferControl].
+class TransferCancelled implements Exception {
+  const TransferCancelled();
+  @override
+  String toString() => 'Cancelled';
+}
+
+/// Reports transfer progress: bytes done, and the total when known.
+typedef TransferProgress = void Function(int done, int? total);
+
 /// File transfer over an existing SSH connection.
 ///
 /// Wraps dartssh2's SFTP client in the app's own types so presentation code
@@ -83,23 +100,41 @@ class SftpService {
     return entries;
   }
 
-  /// Reads [path] fully into memory.
+  /// Reads [path] fully into memory, reporting progress as it goes.
   ///
   /// Callers must keep this for reasonably sized files — the whole content is
   /// buffered so it can be handed to the platform's save dialog in one piece.
-  Future<Uint8List> readFile(String path) {
+  Future<Uint8List> readFile(
+    String path, {
+    TransferProgress? onProgress,
+    TransferControl? control,
+  }) {
     return _guard(() async {
       final file = await _sftp.open(path);
       try {
-        return await file.readBytes();
+        final total = (await file.stat()).size;
+        final buffer = BytesBuilder(copy: false);
+        await for (final chunk in file.read()) {
+          if (control?.isCancelled ?? false) throw const TransferCancelled();
+          buffer.add(chunk);
+          onProgress?.call(buffer.length, total);
+        }
+        return buffer.takeBytes();
       } finally {
         await file.close();
       }
     }, 'Download ${RemotePath.basename(path)}');
   }
 
-  /// Writes [data] to [path], replacing any existing file.
-  Future<void> writeFile(String path, Uint8List data) {
+  /// Streams [data] to [path], replacing any existing file. A cancelled upload
+  /// removes the partial file rather than leave a truncated copy behind.
+  Future<void> writeFile(
+    String path,
+    Stream<Uint8List> data, {
+    int? total,
+    TransferProgress? onProgress,
+    TransferControl? control,
+  }) {
     return _guard(() async {
       final file = await _sftp.open(
         path,
@@ -107,12 +142,40 @@ class SftpService {
             SftpFileOpenMode.write |
             SftpFileOpenMode.truncate,
       );
+      var cancelled = false;
       try {
-        await file.writeBytes(data);
+        late final SftpFileWriter writer;
+        writer = file.write(
+          data,
+          onProgress: (sent) {
+            onProgress?.call(sent, total);
+            if (!cancelled && (control?.isCancelled ?? false)) {
+              cancelled = true;
+              writer.abort();
+            }
+          },
+        );
+        await writer.done;
       } finally {
         await file.close();
       }
+      if (cancelled || (control?.isCancelled ?? false)) {
+        try {
+          await _sftp.remove(path);
+        } catch (_) {/* best effort */}
+        throw const TransferCancelled();
+      }
     }, 'Upload ${RemotePath.basename(path)}');
+  }
+
+  /// Whether [path] exists on the server.
+  Future<bool> exists(String path) async {
+    try {
+      await _sftp.stat(path);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> createDirectory(String path) =>
@@ -137,6 +200,8 @@ class SftpService {
   Future<T> _guard<T>(Future<T> Function() op, String what) async {
     try {
       return await op();
+    } on TransferCancelled {
+      rethrow;
     } on SftpStatusError catch (e) {
       throw SftpFailure('$what failed: ${e.message}');
     } catch (e) {

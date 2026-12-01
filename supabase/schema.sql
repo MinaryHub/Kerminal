@@ -569,3 +569,28 @@ revoke all on function public.rotate_host_key(uuid, uuid, text, jsonb, jsonb)
   from public, anon;
 grant execute on function public.rotate_host_key(uuid, uuid, text, jsonb, jsonb)
   to authenticated;
+
+-- =============================================================================
+-- Account deletion (2026-12).
+--
+-- delete_my_account(): the signed-in user deletes their own account. Deleting
+-- the auth.users row cascades to profiles, account_keys, the hosts they own
+-- (and those hosts' keys and history) and their host_keys rows on others'
+-- hosts. Two references do not cascade and are cleared first: the history
+-- they wrote on other people's hosts, and hosts.updated_by.
+-- =============================================================================
+create or replace function public.delete_my_account() returns void as $$
+declare
+  me uuid := auth.uid();
+begin
+  if me is null then
+    raise exception 'delete_my_account: not signed in' using errcode = '42501';
+  end if;
+  delete from public.host_versions where editor_id = me;
+  update public.hosts set updated_by = null where updated_by = me;
+  delete from auth.users where id = me;
+end;
+$$ language plpgsql security definer set search_path = public, auth;
+
+revoke all on function public.delete_my_account() from public, anon;
+grant execute on function public.delete_my_account() to authenticated;

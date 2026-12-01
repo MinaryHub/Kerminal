@@ -1,6 +1,6 @@
 # Kerminal 개인정보처리방침 / Privacy Policy
 
-**최종 수정일 / Last updated: 2026-11-23**
+**최종 수정일 / Last updated: 2026-12-01**
 **제공자 / Provider: Minary**
 문의 / Contact: 질문·의견은 [GitHub Discussions](https://github.com/MinaryHub/Kerminal/discussions),
 버그·요청은 [GitHub Issues](https://github.com/MinaryHub/kerminal/issues)
@@ -83,11 +83,12 @@ Minary와 인프라 제공자는 호스트 주소·사용자명·비밀번호·�
 
 - **로컬 데이터:** 앱을 제거하면 삭제됩니다(보안 저장소에 저장된 비밀 포함).
   앱 내에서 호스트를 개별 삭제할 수도 있습니다.
-- **계정 데이터:** 계정 삭제를 원하시면
-  [GitHub Issues](https://github.com/MinaryHub/kerminal/issues)에 "계정 삭제 요청"으로
-  남겨 주십시오. 이슈는 공개되므로 **이메일 주소 등 개인정보는 적지 마십시오.**
-  본인 확인 방법을 답글로 안내드리고, 확인 후 계정과 연결된 프로필·키·호스트
-  암호문·이력을 모두 삭제합니다.
+- **계정 데이터:** 앱의 **설정 → Account → Delete account** 에서 직접 삭제할 수 있습니다.
+  계정과 연결된 프로필·키·호스트 암호문·이력이 즉시 모두 삭제됩니다(기기에 저장된
+  서버 목록은 남습니다). 앱을 이미 삭제하셨다면
+  [GitHub Discussions](https://github.com/MinaryHub/Kerminal/discussions)에 요청해
+  주십시오. 공개 게시판이므로 이메일 주소 등 개인정보는 적지 마시고, 본인 확인 방법을
+  답글로 안내드립니다.
 - 열람·정정·삭제·처리정지 요구는 같은 주소로 접수합니다.
 
 ### 8. 아동의 개인정보
@@ -175,9 +176,10 @@ decrypted by us.
 
 Local data is removed when you uninstall the app, including secrets in the OS
 secure storage. To delete your account and all associated cloud data (profile,
-keys, host ciphertext, history), open an issue titled "Account deletion request" at
-[GitHub Issues](https://github.com/MinaryHub/kerminal/issues). Issues are public, so
-do not post your email address; we will reply with how to verify the account.
+keys, host ciphertext, history), use **Settings → Account → Delete account** in
+the app; it takes effect immediately. If you no longer have the app, ask on
+[GitHub Discussions](https://github.com/MinaryHub/Kerminal/discussions) without
+posting your email address; we will reply with how to verify the account.
 Requests to access, correct,
 or restrict processing go to the same address.
 

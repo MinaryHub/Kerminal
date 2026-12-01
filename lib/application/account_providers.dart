@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import '../data/crypto/identity_crypto.dart';
 import '../data/remote/auth_service.dart';
@@ -192,6 +193,32 @@ class AccountController extends AsyncNotifier<AccountState> {
 
   Future<void> signOut() async {
     await _auth.signOut();
+    state = const AsyncData(AccountSignedOut());
+  }
+
+  /// Permanently deletes the signed-in account and everything stored with it
+  /// in the cloud: profile, keys, the hosts it owns (with their history and
+  /// shares) and its access to hosts shared with it. Servers saved on this
+  /// device stay. Runs the `delete_my_account` database function.
+  Future<void> deleteAccount() async {
+    final client = ref.read(supabaseClientProvider);
+    if (client == null) return;
+    try {
+      await client.rpc('delete_my_account');
+    } on PostgrestException catch (e) {
+      if (IdentityRepository.isMissingFunction(e)) {
+        throw const AccountException(
+          'Account deletion is not available on the server yet. '
+          'Please ask for it on GitHub Discussions.',
+        );
+      }
+      throw AccountException('Could not delete the account: ${e.message}');
+    }
+    try {
+      await _auth.signOut();
+    } catch (_) {
+      // The session's user no longer exists; signing out locally is enough.
+    }
     state = const AsyncData(AccountSignedOut());
   }
 }
