@@ -5,6 +5,20 @@ All notable changes to Kerminal are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [1.8.2]
+
+### Added
+- **출력 내용 검색**: 터미널 상단의 🔍 버튼, 또는 **Ctrl+Shift+F**(macOS **⌘F**)로
+  지나간 출력(스크롤백 전체)에서 글자를 찾습니다.
+  - 모든 결과가 노란색으로 표시되고, 가장 최근 결과부터 보여 줍니다.
+  - **Enter / ↑** 이전 결과, **Shift+Enter / ↓** 다음 결과, **Esc** 닫기(맨 아래로 돌아감).
+  - 소문자로 입력하면 대소문자 구분 없이, 대문자가 섞이면 정확히 찾습니다(vim·less 방식).
+  - 줄바꿈된 긴 줄과 한글도 찾습니다. 텍스트를 선택한 채로 열면 그 글자로 검색합니다.
+- **서버에서 복사한 내용이 내 클립보드로**(OSC 52): tmux·vim·neovim에서 복사(yank)하면
+  이 기기의 클립보드에 바로 들어옵니다. 서버가 클립보드를 *읽는* 요청은 거절합니다.
+  - tmux는 `set -g set-clipboard on`, vim은 OSC 52 플러그인(neovim 0.10+는 기본 지원)이
+    필요할 수 있습니다.
+
 ## [1.8.1]
 
 ### Added

@@ -1,8 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
 
+import '../core/osc52.dart';
 import '../data/ssh/sftp_service.dart';
 import '../data/ssh/ssh_service.dart';
 import '../domain/entities/ssh_connection_request.dart';
@@ -18,9 +20,32 @@ enum SshConnectionStatus { idle, connecting, connected, failed, closed }
 /// controller can redial itself ([reconnect], [ensureAlive]) while reusing the
 /// same [terminal] — a reconnect therefore keeps the scrollback.
 class SshTerminalController extends ChangeNotifier {
-  SshTerminalController();
+  SshTerminalController() {
+    terminal.onPrivateOSC = _onPrivateOsc;
+  }
 
   final Terminal terminal = Terminal(maxLines: 10000);
+
+  /// Told when the server put text on the clipboard (OSC 52), so the screen
+  /// can say so: a clipboard that changes on its own is otherwise a mystery.
+  ValueChanged<String>? onRemoteCopy;
+
+  /// Copy from tmux, vim and friends on the server lands in the local
+  /// clipboard. Only writes are honoured; a request to read the clipboard is
+  /// ignored, as the server has no business seeing it.
+  void _onPrivateOsc(String code, List<String> args) {
+    if (code != '52' || _disposed) return;
+    final text = decodeOsc52(args);
+    if (text == null) return;
+    Clipboard.setData(ClipboardData(text: text)).then(
+      (_) {
+        if (!_disposed) onRemoteCopy?.call(text);
+      },
+      onError: (Object _) {
+        // No clipboard on this platform (or no permission): nothing to tell.
+      },
+    );
+  }
 
   SshConnectionStatus _status = SshConnectionStatus.idle;
   SshConnectionStatus get status => _status;

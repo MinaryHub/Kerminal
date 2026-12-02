@@ -14,6 +14,7 @@ import '../../domain/entities/ssh_connection_request.dart';
 import 'remote_files_sheet.dart';
 import 'terminal_clipboard.dart';
 import 'terminal_palettes.dart';
+import 'terminal_search.dart';
 import 'terminal_toolbar.dart';
 
 /// On desktop/web, printable characters arrive as hardware key events; xterm's
@@ -110,10 +111,50 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
 
   SshTerminalController get _controller => widget.session.controller;
 
+  /// Scroll position of the terminal, so a search can bring a hit into view.
+  final _scroll = ScrollController();
+  final _viewKey = GlobalKey<TerminalViewState>();
+
+  // Scrollback search.
+  bool _searchOpen = false;
+  final _searchText = TextEditingController();
+  late final _searchFocus = FocusNode(
+    debugLabel: 'terminal search',
+    onKeyEvent: _onSearchKey,
+  );
+  List<SearchMatch> _matches = const [];
+
+  /// One highlight per hit, in the same order. Its anchors move with the text
+  /// as new output scrolls in, so a hit stays marked where it really is.
+  final _hitMarks = <TerminalHighlight>[];
+  TerminalHighlight? _currentMark;
+  int _current = -1;
+
+  static const _searchLimit = 1000;
+
   @override
   void initState() {
     super.initState();
     _controller.addListener(_onStatusChanged);
+    _controller.onRemoteCopy = _onRemoteCopy;
+  }
+
+  /// tmux or vim on the server copied something into this device's clipboard.
+  void _onRemoteCopy(String text) {
+    if (!mounted || !widget.active) return;
+    final lines = '\n'.allMatches(text.trimRight()).length + 1;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text(
+            lines > 1
+                ? 'Copied $lines lines from the server'
+                : 'Copied from the server',
+          ),
+        ),
+      );
   }
 
   @override
@@ -122,7 +163,9 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
     // Reconnect swaps in a new controller for the same session id.
     if (old.session.controller != _controller) {
       old.session.controller.removeListener(_onStatusChanged);
+      old.session.controller.onRemoteCopy = null;
       _controller.addListener(_onStatusChanged);
+      _controller.onRemoteCopy = _onRemoteCopy;
     }
     // Became the selected tab → focus so typing goes here right away.
     if (!old.active && widget.active) _focusTerminal();
@@ -149,6 +192,18 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
         _selection.selection != null) {
       copySelection(_controller.terminal, _selection);
       return KeyEventResult.handled;
+    }
+    // Find in scrollback: ⌘F on Apple, Ctrl+Shift+F elsewhere (plain Ctrl+F
+    // is the shell's cursor-forward).
+    if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.keyF) {
+      final k = HardwareKeyboard.instance;
+      final find = _appleKeys
+          ? k.isMetaPressed && !k.isControlPressed && !k.isShiftPressed
+          : k.isControlPressed && k.isShiftPressed && !k.isMetaPressed;
+      if (find && !k.isAltPressed) {
+        _openSearch();
+        return KeyEventResult.handled;
+      }
     }
     final keyboard = HardwareKeyboard.instance;
     final modifier = defaultTargetPlatform == TargetPlatform.macOS
@@ -264,11 +319,242 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
     });
   }
 
+  // ---- Scrollback search -------------------------------------------------
+
+  void _openSearch() {
+    if (_searchOpen) {
+      _searchFocus.requestFocus();
+      _searchText.selection =
+          TextSelection(baseOffset: 0, extentOffset: _searchText.text.length);
+      return;
+    }
+    // Start from the selected text, the way editors do.
+    final range = _selection.selection;
+    if (range != null) {
+      final picked = _controller.terminal.buffer.getText(range).trim();
+      if (picked.isNotEmpty && !picked.contains('\n')) {
+        _searchText.text = picked;
+      }
+    }
+    setState(() => _searchOpen = true);
+    _searchText.selection =
+        TextSelection(baseOffset: 0, extentOffset: _searchText.text.length);
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _searchFocus.requestFocus();
+      if (_searchText.text.isNotEmpty) _runSearch(_searchText.text);
+    });
+  }
+
+  void _closeSearch() {
+    _clearMarks();
+    setState(() {
+      _searchOpen = false;
+      _matches = const [];
+      _current = -1;
+    });
+    // Back to the live end of the output.
+    if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
+    _focusNode.requestFocus();
+  }
+
+  void _clearMarks() {
+    for (final mark in _hitMarks) {
+      _disposeMark(mark);
+    }
+    _hitMarks.clear();
+    if (_currentMark != null) _disposeMark(_currentMark!);
+    _currentMark = null;
+  }
+
+  void _disposeMark(TerminalHighlight mark) {
+    mark.dispose();
+    mark.p1.dispose();
+    mark.p2.dispose();
+  }
+
+  TerminalHighlight _mark(SearchMatch m, Color color) {
+    final buffer = _controller.terminal.buffer;
+    return _selection.highlight(
+      p1: buffer.createAnchor(m.startCol, m.startRow),
+      p2: buffer.createAnchor(m.endCol, m.endRow),
+      color: color,
+    );
+  }
+
+  void _runSearch(String query) {
+    _clearMarks();
+    final buffer = _controller.terminal.buffer;
+    final matches = findInBuffer(buffer, query, limit: _searchLimit);
+    for (final m in matches) {
+      _hitMarks.add(_mark(m, _hitColor));
+    }
+    setState(() {
+      _matches = matches;
+      // Newest first: what you are looking for is usually what just scrolled by.
+      _current = matches.isEmpty ? -1 : matches.length - 1;
+    });
+    _showCurrent();
+  }
+
+  /// [delta] -1 goes to the older (higher) hit, +1 to the newer; both wrap.
+  void _step(int delta) {
+    if (_matches.isEmpty) return;
+    setState(() {
+      _current = (_current + delta) % _matches.length;
+      if (_current < 0) _current += _matches.length;
+    });
+    _showCurrent();
+  }
+
+  void _showCurrent() {
+    if (_currentMark != null) _disposeMark(_currentMark!);
+    _currentMark = null;
+    if (_current < 0 || _current >= _matches.length) return;
+    final match = _matches[_current];
+    // Follow the anchor rather than the row number: output that arrived since
+    // the search may have shifted the text.
+    final anchor = _hitMarks[_current].p1;
+    if (!anchor.attached) return; // Scrolled out of the buffer meanwhile.
+    final row = anchor.offset.y;
+    final shift = row - match.startRow;
+    _currentMark = _mark(
+      SearchMatch(
+        row,
+        match.startCol,
+        match.endRow + shift,
+        match.endCol,
+      ),
+      _currentColor,
+    );
+    _reveal(row);
+  }
+
+  /// Scrolls so buffer [row] sits in the middle of the view.
+  void _reveal(int row) {
+    final view = _viewKey.currentState;
+    if (view == null || !_scroll.hasClients) return;
+    final lineHeight = view.renderTerminal.lineHeight;
+    final position = _scroll.position;
+    final target = row * lineHeight -
+        position.viewportDimension / 2 +
+        lineHeight / 2;
+    _scroll.jumpTo(target.clamp(0.0, position.maxScrollExtent));
+  }
+
+  KeyEventResult _onSearchKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    final shift = HardwareKeyboard.instance.isShiftPressed;
+    if (key == LogicalKeyboardKey.escape) {
+      _closeSearch();
+      return KeyEventResult.handled;
+    }
+    // Plain Enter goes through onSubmitted (it also comes from soft keyboards);
+    // Shift+Enter and F3 are handled here.
+    if (shift &&
+        (key == LogicalKeyboardKey.enter ||
+            key == LogicalKeyboardKey.numpadEnter)) {
+      _step(1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.f3) {
+      _step(shift ? 1 : -1);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  static const _hitColor = Color(0x55FFC107);
+  static const _currentColor = Color(0x99FF6D00);
+
+  Widget _buildSearchBar(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final query = _searchText.text;
+    final String count;
+    if (query.isEmpty) {
+      count = '';
+    } else if (_matches.isEmpty) {
+      count = 'No matches';
+    } else {
+      final more = _matches.length >= _searchLimit ? '+' : '';
+      count = '${_current + 1}/${_matches.length}$more';
+    }
+    final find = _appleKeys ? '⌘F' : 'Ctrl+Shift+F';
+    return Material(
+      color: scheme.surfaceContainerHigh,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
+        child: Row(
+          children: [
+            Icon(Icons.search, size: 18, color: scheme.onSurfaceVariant),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                controller: _searchText,
+                focusNode: _searchFocus,
+                autocorrect: false,
+                enableSuggestions: false,
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  isDense: true,
+                  border: InputBorder.none,
+                  hintText: 'Find in output ($find)',
+                ),
+                onChanged: _runSearch,
+                onSubmitted: (_) {
+                  _step(-1);
+                  _searchFocus.requestFocus();
+                },
+                // Keep the keyboard up after Enter so the next hit is one
+                // more tap away.
+                onEditingComplete: () {},
+              ),
+            ),
+            Text(
+              count,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: _matches.isEmpty && query.isNotEmpty
+                        ? scheme.error
+                        : scheme.onSurfaceVariant,
+                  ),
+            ),
+            IconButton(
+              tooltip: 'Older match (Enter)',
+              icon: const Icon(Icons.keyboard_arrow_up),
+              visualDensity: VisualDensity.compact,
+              onPressed: _matches.isEmpty ? null : () => _step(-1),
+            ),
+            IconButton(
+              tooltip: 'Newer match (Shift+Enter)',
+              icon: const Icon(Icons.keyboard_arrow_down),
+              visualDensity: VisualDensity.compact,
+              onPressed: _matches.isEmpty ? null : () => _step(1),
+            ),
+            IconButton(
+              tooltip: 'Close (Esc)',
+              icon: const Icon(Icons.close),
+              visualDensity: VisualDensity.compact,
+              onPressed: _closeSearch,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _controller.removeListener(_onStatusChanged);
+    _controller.onRemoteCopy = null;
+    _clearMarks();
     _focusNode.dispose();
     _selection.dispose();
+    _scroll.dispose();
+    _searchText.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
@@ -285,6 +571,8 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
           request: widget.session.request,
           accent: widget.accent,
           onOpenFiles: _openFiles,
+          onSearch: _openSearch,
+          searchShortcut: _appleKeys ? '⌘F' : 'Ctrl+Shift+F',
         ),
         // Only the status strip rebuilds on connection-state changes.
         AnimatedBuilder(
@@ -319,6 +607,7 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
             }
           },
         ),
+        if (_searchOpen) _buildSearchBar(context),
         Expanded(
           child: Container(
             decoration: BoxDecoration(
@@ -340,7 +629,9 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
                   ref.read(settingsProvider.notifier).setFontSize(size),
               child: TerminalView(
                 _controller.terminal,
+                key: _viewKey,
                 controller: _selection,
+                scrollController: _scroll,
                 focusNode: _focusNode,
                 // Desktop: right-click for Copy / Paste / Select all. Touch
                 // copies through the toolbar's Copy key instead.
@@ -412,10 +703,16 @@ class _TargetHeader extends StatelessWidget {
     required this.request,
     required this.accent,
     required this.onOpenFiles,
+    required this.onSearch,
+    required this.searchShortcut,
   });
 
   final SshConnectionRequest request;
   final Color accent;
+
+  /// Opens find-in-output for this terminal.
+  final VoidCallback onSearch;
+  final String searchShortcut;
 
   /// Opens the remote file browser for this connection.
   final VoidCallback onOpenFiles;
@@ -453,6 +750,12 @@ class _TargetHeader extends StatelessWidget {
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
+          ),
+          IconButton(
+            tooltip: 'Find in output ($searchShortcut)',
+            icon: const Icon(Icons.search, size: 18),
+            visualDensity: VisualDensity.compact,
+            onPressed: onSearch,
           ),
           // Sits in the header rather than the key toolbar: it belongs to the
           // connection, not to typing, and here it is visible without scrolling.
