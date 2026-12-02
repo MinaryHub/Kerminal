@@ -719,9 +719,13 @@ class _TargetHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final target = request.username.isEmpty
+    final address = request.username.isEmpty
         ? '${request.host}:${request.port}'
         : '${request.username}@${request.host}:${request.port}';
+    // Name the bastion too: a failure is often at the jump host, not the
+    // server, and the header is where people look first.
+    final jump = request.jump;
+    final target = jump == null ? address : '$address  via ${jump.displayName}';
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),

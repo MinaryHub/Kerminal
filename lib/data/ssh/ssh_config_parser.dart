@@ -24,9 +24,9 @@ class SshConfigHost {
   /// key itself is never read from disk here.
   final String? identityFile;
 
-  /// `ProxyJump` target, kept for display: Kerminal cannot use it yet, so an
-  /// entry that needs it must be flagged rather than silently imported as a
-  /// direct connection that will not work.
+  /// `ProxyJump` target: another alias or `[user@]host[:port]`. The import
+  /// turns it into a link to the matching saved server (see
+  /// `resolveProxyJump`).
   final String? proxyJump;
 
   bool get needsJumpHost => proxyJump != null && proxyJump!.isNotEmpty;

@@ -24,6 +24,7 @@ class DriftHostRepository implements HostRepository {
             : AuthMethod.password,
         groupName: row.groupName,
         credentialId: row.credentialId,
+        jumpHostId: row.jumpHostId,
       );
 
   HostsCompanion _toCompanion(Host host) => HostsCompanion(
@@ -35,6 +36,7 @@ class DriftHostRepository implements HostRepository {
         authMethod: Value(host.authMethod.index),
         groupName: Value(host.groupName),
         credentialId: Value(host.credentialId),
+        jumpHostId: Value(host.jumpHostId),
       );
 
   @override

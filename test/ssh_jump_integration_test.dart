@@ -1,0 +1,172 @@
+// End-to-end check of jump-host connections against real OpenSSH servers.
+//
+// Skipped unless KERMINAL_SSH_IT=1. To run it, start two sshd instances on
+// 127.0.0.1 — a bastion on port 2201 and a target on 2202 — both accepting
+// password logins for user `kt` / `kpass`, with TCP forwarding allowed on the
+// bastion. Ports and credentials can be overridden with KERMINAL_SSH_IT_*.
+import 'dart:async';
+import 'dart:io';
+
+import 'package:dartssh2/dartssh2.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kerminal/data/ssh/ssh_service.dart';
+import 'package:kerminal/domain/entities/ssh_connection_request.dart';
+import 'package:xterm/xterm.dart';
+
+final _env = Platform.environment;
+final _enabled = _env['KERMINAL_SSH_IT'] == '1';
+final _bastionPort = int.parse(_env['KERMINAL_SSH_IT_BASTION_PORT'] ?? '2201');
+final _targetPort = int.parse(_env['KERMINAL_SSH_IT_TARGET_PORT'] ?? '2202');
+final _user = _env['KERMINAL_SSH_IT_USER'] ?? 'kt';
+final _password = _env['KERMINAL_SSH_IT_PASSWORD'] ?? 'kpass';
+
+SshConnectionRequest _req(
+  int port, {
+  String? password,
+  SshConnectionRequest? jump,
+  String label = '',
+}) =>
+    SshConnectionRequest(
+      host: '127.0.0.1',
+      port: port,
+      username: _user,
+      authKind: SshAuthKind.password,
+      password: password ?? _password,
+      label: label,
+      jump: jump,
+    );
+
+Future<bool> _acceptAll(String h, int p, String t, String f) async => true;
+
+/// Runs [command] in the session's shell and waits for [marker] in the output.
+Future<String> _run(Terminal terminal, String command, String marker) async {
+  final out = StringBuffer();
+  final done = Completer<void>();
+  final onOutput = terminal.onOutput;
+  final timer = Timer.periodic(const Duration(milliseconds: 100), (_) {
+    final text = terminal.buffer.lines
+        .toList()
+        .map((l) => l.getText())
+        .join('\n');
+    if (text.contains(marker) && !done.isCompleted) {
+      out.write(text);
+      done.complete();
+    }
+  });
+  onOutput!('$command\r');
+  await done.future.timeout(const Duration(seconds: 15));
+  timer.cancel();
+  return out.toString();
+}
+
+void main() {
+  test('connects to the target through the bastion', () async {
+    final terminal = Terminal();
+    final request = _req(
+      _targetPort,
+      label: 'target',
+      jump: _req(_bastionPort, label: 'bastion'),
+    );
+    final session = await SshSession.connect(
+      terminal: terminal,
+      request: request,
+      verifyHostKey: _acceptAll,
+    );
+    // The target's sshd sets SSH_CONNECTION to "client_ip client_port
+    // server_ip server_port"; through the bastion, server_port is the target.
+    final text = await _run(
+      terminal,
+      r'echo "IT-$(echo $SSH_CONNECTION | cut -d" " -f4)-OK"',
+      'IT-$_targetPort-OK',
+    );
+    expect(text, contains('IT-$_targetPort-OK'));
+    session.close();
+  }, skip: !_enabled);
+
+  test('asks to verify both host keys, bastion first', () async {
+    final seen = <int>[];
+    final session = await SshSession.connect(
+      terminal: Terminal(),
+      request: _req(_targetPort, jump: _req(_bastionPort)),
+      verifyHostKey: (h, port, t, f) async {
+        seen.add(port);
+        return true;
+      },
+    );
+    expect(seen, [_bastionPort, _targetPort]);
+    session.close();
+  }, skip: !_enabled);
+
+  test('a wrong bastion password names the bastion and is not retried',
+      () async {
+    Object? error;
+    try {
+      await SshSession.connect(
+        terminal: Terminal(),
+        request: _req(
+          _targetPort,
+          jump: _req(_bastionPort, password: 'wrong', label: 'bastion'),
+        ),
+        verifyHostKey: _acceptAll,
+      );
+    } catch (e) {
+      error = e;
+    }
+    expect(error, isA<SshJumpException>());
+    expect((error! as SshJumpException).cause, isA<SSHAuthError>());
+    expect(error.toString(), startsWith('Jump host bastion:'));
+    expect(isTransientConnectError(error), isFalse);
+  }, skip: !_enabled);
+
+  test('a target the bastion cannot reach is a transient jump failure',
+      () async {
+    Object? error;
+    try {
+      await SshSession.connect(
+        terminal: Terminal(),
+        // Nothing listens on port 1.
+        request: _req(1, jump: _req(_bastionPort, label: 'bastion')),
+        verifyHostKey: _acceptAll,
+      );
+    } catch (e) {
+      error = e;
+    }
+    expect(error, isA<SshJumpException>());
+    expect(error.toString(), contains('could not reach 127.0.0.1:1'));
+    expect(isTransientConnectError(error!), isTrue);
+  }, skip: !_enabled);
+
+  test('a wrong target password is the target\'s error, not the bastion\'s',
+      () async {
+    Object? error;
+    try {
+      await SshSession.connect(
+        terminal: Terminal(),
+        request: _req(
+          _targetPort,
+          password: 'wrong',
+          jump: _req(_bastionPort),
+        ),
+        verifyHostKey: _acceptAll,
+      );
+    } catch (e) {
+      error = e;
+    }
+    expect(error, isA<SSHAuthError>());
+  }, skip: !_enabled);
+
+  test('two hops: bastion -> bastion -> target', () async {
+    final terminal = Terminal();
+    final session = await SshSession.connect(
+      terminal: terminal,
+      request: _req(
+        _targetPort,
+        jump: _req(_bastionPort, jump: _req(_bastionPort)),
+      ),
+      verifyHostKey: _acceptAll,
+    );
+    final text = await _run(terminal, 'echo HOP2-OK', 'HOP2-OK');
+    expect(text, contains('HOP2-OK'));
+    session.close();
+  }, skip: !_enabled);
+}

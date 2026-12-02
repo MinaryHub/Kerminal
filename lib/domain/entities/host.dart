@@ -31,6 +31,7 @@ class Host extends Equatable {
     required this.authMethod,
     this.groupName,
     this.credentialId,
+    this.jumpHostId,
   });
 
   final String id;
@@ -47,6 +48,10 @@ class Host extends Equatable {
   /// Null until a credential has been attached.
   final String? credentialId;
 
+  /// Another saved host to connect through first (a bastion / ProxyJump).
+  /// Null connects directly. The jump host may itself have a jump host.
+  final String? jumpHostId;
+
   Host copyWith({
     String? id,
     String? label,
@@ -56,6 +61,8 @@ class Host extends Equatable {
     AuthMethod? authMethod,
     String? groupName,
     String? credentialId,
+    String? jumpHostId,
+    bool clearJumpHost = false,
   }) {
     return Host(
       id: id ?? this.id,
@@ -66,6 +73,7 @@ class Host extends Equatable {
       authMethod: authMethod ?? this.authMethod,
       groupName: groupName ?? this.groupName,
       credentialId: credentialId ?? this.credentialId,
+      jumpHostId: clearJumpHost ? null : (jumpHostId ?? this.jumpHostId),
     );
   }
 
@@ -79,5 +87,6 @@ class Host extends Equatable {
         authMethod,
         groupName,
         credentialId,
+        jumpHostId,
       ];
 }

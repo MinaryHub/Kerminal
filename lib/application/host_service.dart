@@ -40,8 +40,15 @@ class HostService {
     String? password,
     String? privateKeyPem,
     String? passphrase,
+    String? jumpHostId,
   }) async {
     final id = existing?.id ?? _uuid.v4();
+    if (jumpHostId != null && jumpHostId.isEmpty) jumpHostId = null;
+    if (jumpHostId != null && await _jumpLeadsBackTo(jumpHostId, id)) {
+      throw const JumpHostException(
+        'That jump host connects through this server, which would loop.',
+      );
+    }
     final credentialId = existing?.credentialId ?? id;
 
     final hasNewSecret = authMethod == AuthMethod.password
@@ -88,14 +95,61 @@ class HostService {
       groupName:
           (groupName?.trim().isEmpty ?? true) ? kDefaultGroup : groupName!.trim(),
       credentialId: credentialId,
+      jumpHostId: jumpHostId,
     );
     await _repo.upsertHost(host);
     return host;
   }
 
+  /// Most jump chains are one bastion; a few go through two. Anything deeper
+  /// is almost certainly a mistake, and the limit also stops a loop that a
+  /// sync from an older device could create.
+  static const maxJumpHops = 4;
+
+  /// Whether following the jump chain from [startId] reaches [targetId].
+  Future<bool> _jumpLeadsBackTo(String startId, String targetId) async {
+    String? id = startId;
+    for (var hop = 0; id != null && hop <= maxJumpHops; hop++) {
+      if (id == targetId) return true;
+      id = (await _repo.getHost(id))?.jumpHostId;
+    }
+    return false;
+  }
+
+  /// Hosts that connect through [hostId], for warning before it is deleted.
+  Future<List<Host>> hostsJumpingThrough(String hostId) async =>
+      (await _repo.getHosts()).where((h) => h.jumpHostId == hostId).toList();
+
   /// Builds a connection request for a saved host, reading its secret from the
   /// vault. The result is transient and never persisted.
-  Future<SshConnectionRequest> buildRequest(Host host) async {
+  ///
+  /// A host with a jump host gets the jump host's request (with its own
+  /// secret) attached, and so on down the chain.
+  Future<SshConnectionRequest> buildRequest(Host host) =>
+      _buildRequest(host, const {});
+
+  Future<SshConnectionRequest> _buildRequest(
+    Host host,
+    Set<String> seen,
+  ) async {
+    SshConnectionRequest? jump;
+    final jumpId = host.jumpHostId;
+    if (jumpId != null) {
+      if (seen.contains(host.id) || seen.length >= maxJumpHops) {
+        throw const JumpHostException(
+          'The chain of jump hosts loops or is too long. '
+          'Edit the server and pick another jump host.',
+        );
+      }
+      final jumpHost = await _repo.getHost(jumpId);
+      if (jumpHost == null) {
+        throw JumpHostException(
+          '"${host.label}" connects through a jump host that is not on this '
+          'device. Edit the server and pick a jump host, or choose Direct.',
+        );
+      }
+      jump = await _buildRequest(jumpHost, {...seen, host.id});
+    }
     final cid = host.credentialId;
     // Blank account => default to the OS user (like the ssh CLI).
     final username = host.username.isEmpty ? osUsername() : host.username;
@@ -108,6 +162,7 @@ class HostService {
         privateKeyPem: cid == null ? null : await _vault.readSecret(_keyKey(cid)),
         passphrase: cid == null ? null : await _vault.readSecret(_passKey(cid)),
         label: host.label,
+        jump: jump,
       );
     }
     return SshConnectionRequest(
@@ -117,6 +172,7 @@ class HostService {
       authKind: SshAuthKind.password,
       password: cid == null ? null : await _vault.readSecret(_pwKey(cid)),
       label: host.label,
+      jump: jump,
     );
   }
 
@@ -156,6 +212,7 @@ class HostService {
       password: password,
       privateKeyPem: privateKeyPem,
       passphrase: passphrase,
+      jumpHostId: host.jumpHostId,
     );
   }
 
@@ -186,6 +243,7 @@ class HostService {
         authMethod: p.authMethod,
         groupName: p.groupName,
         credentialId: id,
+        jumpHostId: p.jumpHostId,
       ),
     );
   }
@@ -207,6 +265,9 @@ class HostService {
     for (final h in hosts) {
       final cid = h.credentialId;
       final item = <String, dynamic>{
+        // Only used to rewire jump hosts on import, where hosts get new ids.
+        'id': h.id,
+        if (h.jumpHostId != null) 'jumpHostId': h.jumpHostId,
         'label': h.label,
         'hostname': h.hostname,
         'port': h.port,
@@ -240,8 +301,11 @@ class HostService {
     }
     final data = jsonDecode(plaintext) as Map<String, dynamic>;
     final hosts = (data['hosts'] as List).cast<Map<String, dynamic>>();
+    // Imported hosts get fresh ids, so remember old id -> new host to point
+    // jump hosts at the new copies afterwards.
+    final created = <String, Host>{};
     for (final h in hosts) {
-      await saveHost(
+      final saved = await saveHost(
         label: h['label'] as String? ?? 'Imported',
         hostname: h['hostname'] as String? ?? '',
         port: (h['port'] as num?)?.toInt() ?? 22,
@@ -253,7 +317,24 @@ class HostService {
         privateKeyPem: h['privateKey'] as String?,
         passphrase: h['passphrase'] as String?,
       );
+      final oldId = h['id'] as String?;
+      if (oldId != null) created[oldId] = saved;
+    }
+    for (final h in hosts) {
+      final host = created[h['id']];
+      final jump = created[h['jumpHostId']];
+      if (host != null && jump != null) {
+        await _repo.upsertHost(host.copyWith(jumpHostId: jump.id));
+      }
     }
     return hosts.length;
   }
+}
+
+/// A jump host is missing, loops, or cannot be used; [message] is safe to show.
+class JumpHostException implements Exception {
+  const JumpHostException(this.message);
+  final String message;
+  @override
+  String toString() => message;
 }

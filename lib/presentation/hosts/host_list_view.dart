@@ -52,7 +52,9 @@ class _HostListViewState extends ConsumerState<HostListView> {
     final verifier = buildHostKeyVerifier(ref.read(knownHostsProvider));
     try {
       final request = await ref.read(hostServiceProvider).buildRequest(host);
-      ref.read(sessionsProvider.notifier).open(
+      ref
+          .read(sessionsProvider.notifier)
+          .open(
             request,
             verifyHostKey: verifier,
             respondToPrompts: buildUserInfoResponder(),
@@ -102,14 +104,23 @@ class _HostListViewState extends ConsumerState<HostListView> {
   }
 
   Future<void> _confirmDelete(Host host) async {
+    // Servers that connect through this one stop working without it; say so
+    // before, not at the next connect.
+    final dependents = await ref
+        .read(hostServiceProvider)
+        .hostsJumpingThrough(host.id);
+    if (!mounted) return;
+    final names = dependents.map((h) => '"${h.label}"').join(', ');
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text('Delete "${host.label}"?'),
-        content: const Text(
+        content: Text(
           'The saved password or SSH key is removed from this device too. '
           'This cannot be undone from here — deleted servers can be restored '
-          'from the menu on the server list.',
+          'from the menu on the server list.'
+          '${dependents.isEmpty ? '' : '\n\n$names connect${dependents.length == 1 ? 's' : ''} through this server and will not connect until '
+                    'it is restored or they are given another jump host.'}',
         ),
         actions: [
           TextButton(
@@ -129,7 +140,9 @@ class _HostListViewState extends ConsumerState<HostListView> {
       if (ownedByMe) {
         try {
           await ref.read(hostSyncServiceProvider)?.pushDelete(host.id);
-        } catch (_) {/* offline / locked */}
+        } catch (_) {
+          /* offline / locked */
+        }
       }
     }
   }
@@ -153,7 +166,9 @@ class _HostListViewState extends ConsumerState<HostListView> {
     if (sync == null) return;
     try {
       await sync.declineInvitation(invite.hostId);
-    } catch (_) {/* transient */}
+    } catch (_) {
+      /* transient */
+    }
   }
 
   Future<void> _copyHost(Host host) async {
@@ -170,10 +185,18 @@ class _HostListViewState extends ConsumerState<HostListView> {
       password: p.password,
       privateKeyPem: p.privateKeyPem,
       passphrase: p.passphrase,
+      // Keep going through the same bastion, when this device has it (a
+      // copy of a shared server may point at one only its owner has).
+      jumpHostId: (ref.read(hostsProvider).asData?.value ?? const <Host>[])
+              .any((h) => h.id == p.jumpHostId)
+          ? p.jumpHostId
+          : null,
     );
     try {
       await ref.read(hostSyncServiceProvider)?.pushHost(saved);
-    } catch (_) {/* offline / locked — reconciled on next sync */}
+    } catch (_) {
+      /* offline / locked — reconciled on next sync */
+    }
     messenger.showSnackBar(
       SnackBar(content: Text('Copied "${saved.label}" to your hosts.')),
     );
@@ -193,7 +216,9 @@ class _HostListViewState extends ConsumerState<HostListView> {
 
     filtered.sort((a, b) {
       final g = _groupOf(a).compareTo(_groupOf(b));
-      return g != 0 ? g : a.label.toLowerCase().compareTo(b.label.toLowerCase());
+      return g != 0
+          ? g
+          : a.label.toLowerCase().compareTo(b.label.toLowerCase());
     });
 
     final map = <String, List<Host>>{};
@@ -252,16 +277,16 @@ class _HostListViewState extends ConsumerState<HostListView> {
               final grouped = _grouped(list);
 
               Widget tile(Host host) => _HostTile(
-                    host: host,
-                    share: shareInfo[host.id],
-                    signedIn: signedIn,
-                    onTap: () => _connect(host),
-                    onEdit: () => context.pushNamed('editHost', extra: host),
-                    onDelete: () => _confirmDelete(host),
-                    onShare: () => showShareHostSheet(context, host),
-                    onCopy: () => _copyHost(host),
-                    onHistory: () => showHistorySheet(context, host),
-                  );
+                host: host,
+                share: shareInfo[host.id],
+                signedIn: signedIn,
+                onTap: () => _connect(host),
+                onEdit: () => context.pushNamed('editHost', extra: host),
+                onDelete: () => _confirmDelete(host),
+                onShare: () => showShareHostSheet(context, host),
+                onCopy: () => _copyHost(host),
+                onHistory: () => showHistorySheet(context, host),
+              );
 
               // Recent hosts only while not searching: a search already
               // narrows the list, and showing a host twice would confuse.
@@ -271,17 +296,16 @@ class _HostListViewState extends ConsumerState<HostListView> {
                   : const <String>[];
 
               if (grouped.isEmpty && typed == null) {
-                return const Center(child: Text('Nothing matches your search.'));
+                return const Center(
+                  child: Text('Nothing matches your search.'),
+                );
               }
               return ListView(
                 children: [
                   if (typed != null)
                     _ConnectTypedTile(address: typed, onTap: _connectTyped),
                   if (recent.isNotEmpty) ...[
-                    const _SectionHeader(
-                      icon: Icons.history,
-                      title: 'Recent',
-                    ),
+                    const _SectionHeader(icon: Icons.history, title: 'Recent'),
                     for (final id in recent) tile(byId[id]!),
                     const Divider(height: 16),
                   ],
@@ -296,7 +320,8 @@ class _HostListViewState extends ConsumerState<HostListView> {
                         }
                       }),
                       // Share every host in this group that the user owns.
-                      onShareGroup: (signedIn &&
+                      onShareGroup:
+                          (signedIn &&
                               entry.value.any(
                                 (h) => shareInfo[h.id]?.ownedByMe ?? true,
                               ))
@@ -338,9 +363,9 @@ class _SyncWarning extends StatelessWidget {
     final skipped = status.undecryptableCount;
     final text = status.error != null
         ? 'Sync is not working right now. Your servers on this device are '
-            'unaffected.'
+              'unaffected.'
         : '$skipped server(s) could not be decrypted and were skipped. They '
-            'may have been encrypted with a different key.';
+              'may have been encrypted with a different key.';
     return Container(
       width: double.infinity,
       color: scheme.errorContainer,
@@ -387,8 +412,11 @@ class _InvitationCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                Icon(Icons.mail_outline,
-                    size: 18, color: scheme.onSecondaryContainer),
+                Icon(
+                  Icons.mail_outline,
+                  size: 18,
+                  color: scheme.onSecondaryContainer,
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -434,8 +462,9 @@ class _OwnerMark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color =
-        Theme.of(context).colorScheme.onSurfaceVariant.withValues(alpha: 0.55);
+    final color = Theme.of(
+      context,
+    ).colorScheme.onSurfaceVariant.withValues(alpha: 0.55);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -502,10 +531,7 @@ class _GroupHeader extends StatelessWidget {
         padding: EdgeInsets.fromLTRB(8, 12, onShareGroup != null ? 4 : 16, 4),
         child: Row(
           children: [
-            Icon(
-              collapsed ? Icons.chevron_right : Icons.expand_more,
-              size: 20,
-            ),
+            Icon(collapsed ? Icons.chevron_right : Icons.expand_more, size: 20),
             const SizedBox(width: 4),
             Expanded(
               child: Text(
@@ -527,7 +553,7 @@ class _GroupHeader extends StatelessWidget {
   }
 }
 
-class _HostTile extends StatelessWidget {
+class _HostTile extends ConsumerWidget {
   const _HostTile({
     required this.host,
     required this.onTap,
@@ -551,11 +577,20 @@ class _HostTile extends StatelessWidget {
   final VoidCallback onHistory;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final sharedIn = share != null && !share!.ownedByMe;
-    final subtitle = host.username.isEmpty
+    final address = host.username.isEmpty
         ? '${host.hostname}:${host.port}'
         : '${host.username}@${host.hostname}:${host.port}';
+    final jumpId = host.jumpHostId;
+    final String subtitle;
+    if (jumpId == null) {
+      subtitle = address;
+    } else {
+      final hosts = ref.watch(hostsProvider).asData?.value ?? const <Host>[];
+      final jump = hosts.where((h) => h.id == jumpId).firstOrNull;
+      subtitle = '$address  ·  via ${jump?.label ?? 'missing jump host'}';
+    }
 
     final tile = ListTile(
       // Tapping the row connects. It used to require a double-tap to avoid
@@ -696,8 +731,8 @@ class _EmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final subtle = Theme.of(context).textTheme.bodySmall?.copyWith(
-          color: Theme.of(context).colorScheme.onSurfaceVariant,
-        );
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    );
     // Two ways in, and they are not interchangeable — say which is which
     // instead of leaving the user to guess what "Quick Connect" means.
     return Center(
@@ -719,8 +754,11 @@ class _EmptyState extends StatelessWidget {
               label: const Text('Add a server'),
             ),
             const SizedBox(height: 4),
-            Text('Save it once, connect with one tap',
-                style: subtle, textAlign: TextAlign.center),
+            Text(
+              'Save it once, connect with one tap',
+              style: subtle,
+              textAlign: TextAlign.center,
+            ),
             const SizedBox(height: 20),
             OutlinedButton.icon(
               onPressed: () => context.pushNamed('connect'),
@@ -728,8 +766,11 @@ class _EmptyState extends StatelessWidget {
               label: const Text('Connect without saving'),
             ),
             const SizedBox(height: 4),
-            Text('For a one-off session',
-                style: subtle, textAlign: TextAlign.center),
+            Text(
+              'For a one-off session',
+              style: subtle,
+              textAlign: TextAlign.center,
+            ),
           ],
         ),
       ),
@@ -775,10 +816,9 @@ class _SectionHeader extends StatelessWidget {
           const SizedBox(width: 8),
           Text(
             title,
-            style: Theme.of(context)
-                .textTheme
-                .labelMedium
-                ?.copyWith(color: color),
+            style: Theme.of(
+              context,
+            ).textTheme.labelMedium?.copyWith(color: color),
           ),
         ],
       ),

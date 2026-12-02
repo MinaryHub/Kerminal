@@ -13,6 +13,7 @@ class SshConnectionRequest {
     this.privateKeyPem,
     this.passphrase,
     this.label,
+    this.jump,
   });
 
   final String host;
@@ -31,6 +32,10 @@ class SshConnectionRequest {
 
   /// Optional display label (falls back to `user@host`).
   final String? label;
+
+  /// The server to connect through first (bastion / ProxyJump), with its own
+  /// credentials. It may have a [jump] of its own.
+  final SshConnectionRequest? jump;
 
   String get displayName => label?.isNotEmpty == true
       ? label!
