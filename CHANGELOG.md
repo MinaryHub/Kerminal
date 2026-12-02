@@ -5,6 +5,17 @@ All notable changes to Kerminal are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [1.8.1]
+
+### Added
+- **복사·붙여넣기 단축키 보강** (Windows·Linux·Android 키보드):
+  - 텍스트를 선택한 상태에서 **Ctrl+C = 복사**(Windows Terminal과 같음). 선택한 게 없으면
+    지금처럼 실행 중인 명령을 멈춥니다.
+  - **Ctrl+Insert 복사 / Shift+Insert 붙여넣기**(PuTTY·xterm 방식)도 됩니다.
+  - 기존 Ctrl+Shift+C 복사, Ctrl+V · Ctrl+Shift+V 붙여넣기, Ctrl+Shift+A 전체 선택은 그대로.
+  - macOS는 ⌘C / ⌘V / ⌘A.
+- 우클릭 메뉴에 각 항목의 단축키를 함께 표시합니다.
+
 ## [1.8.0]
 
 ### Added

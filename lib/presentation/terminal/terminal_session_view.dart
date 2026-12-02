@@ -31,6 +31,10 @@ final bool _useHardwareKeyboard = kIsWeb ||
 /// keeps a dedicated [FocusNode], so status changes during connect don't
 /// rebuild it or steal keyboard focus. Focus is (re)requested whenever a
 /// connection becomes ready.
+/// Whether the platform uses ⌘ (rather than Ctrl) for copy and paste.
+final bool _appleKeys = defaultTargetPlatform == TargetPlatform.macOS ||
+    defaultTargetPlatform == TargetPlatform.iOS;
+
 /// Copy/paste keys for Windows, Linux and Android hardware keyboards.
 ///
 /// xterm's defaults bind Ctrl+A to select-all, which swallows the shell's
@@ -60,6 +64,11 @@ final Map<ShortcutActivator, Intent>? _terminalShortcuts =
               control: true,
               shift: true,
             ): const SelectAllTextIntent(SelectionChangedCause.keyboard),
+            // The classic terminal pair (PuTTY, xterm, Windows console).
+            const SingleActivator(LogicalKeyboardKey.insert, control: true):
+                CopySelectionTextIntent.copy,
+            const SingleActivator(LogicalKeyboardKey.insert, shift: true):
+                const PasteTextIntent(SelectionChangedCause.keyboard),
           };
 
 const _defaultFontSize = 14.0;
@@ -128,6 +137,19 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
+    // Ctrl+C copies when text is selected (as in Windows Terminal) and is the
+    // shell's interrupt otherwise. Selecting text first is a clear sign the
+    // user wants it copied, not the running command stopped.
+    if (!_appleKeys &&
+        event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.keyC &&
+        HardwareKeyboard.instance.isControlPressed &&
+        !HardwareKeyboard.instance.isShiftPressed &&
+        !HardwareKeyboard.instance.isAltPressed &&
+        _selection.selection != null) {
+      copySelection(_controller.terminal, _selection);
+      return KeyEventResult.handled;
+    }
     final keyboard = HardwareKeyboard.instance;
     final modifier = defaultTargetPlatform == TargetPlatform.macOS
         ? keyboard.isMetaPressed
@@ -182,29 +204,32 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
         PopupMenuItem(
           value: 'copy',
           enabled: hasSelection,
-          child: const ListTile(
+          child: ListTile(
             dense: true,
             contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.copy),
-            title: Text('Copy'),
+            leading: const Icon(Icons.copy),
+            title: const Text('Copy'),
+            trailing: _ShortcutHint(_appleKeys ? '⌘C' : 'Ctrl+Shift+C'),
           ),
         ),
-        const PopupMenuItem(
+        PopupMenuItem(
           value: 'paste',
           child: ListTile(
             dense: true,
             contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.content_paste),
-            title: Text('Paste'),
+            leading: const Icon(Icons.content_paste),
+            title: const Text('Paste'),
+            trailing: _ShortcutHint(_appleKeys ? '⌘V' : 'Ctrl+V'),
           ),
         ),
-        const PopupMenuItem(
+        PopupMenuItem(
           value: 'all',
           child: ListTile(
             dense: true,
             contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.select_all),
-            title: Text('Select all'),
+            leading: const Icon(Icons.select_all),
+            title: const Text('Select all'),
+            trailing: _ShortcutHint(_appleKeys ? '⌘A' : 'Ctrl+Shift+A'),
           ),
         ),
       ],
@@ -555,5 +580,20 @@ class _PinchToZoomState extends State<_PinchToZoom> {
         onPointerUp: _onEnd,
         onPointerCancel: _onEnd,
         child: widget.child,
+      );
+}
+
+/// The keyboard shortcut shown beside a menu item, so the menu teaches it.
+class _ShortcutHint extends StatelessWidget {
+  const _ShortcutHint(this.keys);
+
+  final String keys;
+
+  @override
+  Widget build(BuildContext context) => Text(
+        keys,
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
       );
 }
