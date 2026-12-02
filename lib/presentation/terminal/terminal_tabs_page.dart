@@ -9,6 +9,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../application/known_hosts.dart';
 import '../../application/sessions.dart';
+import '../../application/settings.dart';
 import '../../application/ssh_terminal_controller.dart';
 import '../hosts/host_list_view.dart';
 import 'host_key_prompt.dart';
@@ -52,6 +53,10 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
 
   int _index = 0;
   bool _sidebarVisible = true;
+
+  /// Sidebar width while its border is being dragged; null otherwise (the
+  /// saved width from settings is used).
+  double? _draggingWidth;
 
   /// The host list's search box, focused by ⌘T / Ctrl+Shift+T.
   final _searchFocus = FocusNode(debugLabel: 'host search');
@@ -262,22 +267,51 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
           ),
         ],
       ),
-      body: Row(
-        children: [
-          if (_sidebarVisible) ...[
-            SizedBox(
-              width: 300,
-              child: HostListView(
-                navigateAfterConnect: false,
-                searchFocusNode: _searchFocus,
-                onConnected: () =>
-                    _select(ref.read(sessionsProvider).length - 1),
-              ),
-            ),
-            const VerticalDivider(width: 1),
-          ],
-          Expanded(child: _terminalStack(sessions, index)),
-        ],
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          // Never let the list take more than half the window: the terminal is
+          // what the screen is for.
+          final maxWidth = (constraints.maxWidth / 2).clamp(
+            AppSettings.minSidebarWidth,
+            AppSettings.maxSidebarWidth,
+          );
+          final saved =
+              ref.watch(settingsProvider.select((s) => s.sidebarWidth));
+          final width = (_draggingWidth ?? saved)
+              .clamp(AppSettings.minSidebarWidth, maxWidth);
+          return Row(
+            children: [
+              if (_sidebarVisible) ...[
+                SizedBox(
+                  width: width,
+                  child: HostListView(
+                    navigateAfterConnect: false,
+                    searchFocusNode: _searchFocus,
+                    onConnected: () =>
+                        _select(ref.read(sessionsProvider).length - 1),
+                  ),
+                ),
+                _SidebarResizeHandle(
+                  onDrag: (dx) => setState(() {
+                    _draggingWidth = ((_draggingWidth ?? width) + dx)
+                        .clamp(AppSettings.minSidebarWidth, maxWidth);
+                  }),
+                  onDragEnd: () {
+                    final w = _draggingWidth;
+                    if (w != null) {
+                      ref.read(settingsProvider.notifier).setSidebarWidth(w);
+                    }
+                    setState(() => _draggingWidth = null);
+                  },
+                  onReset: () => ref
+                      .read(settingsProvider.notifier)
+                      .setSidebarWidth(AppSettings.defaultSidebarWidth),
+                ),
+              ],
+              Expanded(child: _terminalStack(sessions, index)),
+            ],
+          );
+        },
       ),
     );
   }
@@ -823,4 +857,67 @@ class _SwipeToSwitchState extends State<_SwipeToSwitch> {
         onPointerCancel: _onCancel,
         child: widget.child,
       );
+}
+
+/// The border between the host list and the terminal. Drag it to resize the
+/// list; double-click (or double-tap) it to go back to the default width.
+class _SidebarResizeHandle extends StatefulWidget {
+  const _SidebarResizeHandle({
+    required this.onDrag,
+    required this.onDragEnd,
+    required this.onReset,
+  });
+
+  final ValueChanged<double> onDrag;
+  final VoidCallback onDragEnd;
+  final VoidCallback onReset;
+
+  @override
+  State<_SidebarResizeHandle> createState() => _SidebarResizeHandleState();
+}
+
+class _SidebarResizeHandleState extends State<_SidebarResizeHandle> {
+  bool _hover = false;
+  bool _dragging = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final active = _hover || _dragging;
+    return Tooltip(
+      message: 'Drag to resize · double-click to reset',
+      waitDuration: const Duration(milliseconds: 800),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.resizeColumn,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragStart: (_) => setState(() => _dragging = true),
+          onHorizontalDragUpdate: (d) => widget.onDrag(d.delta.dx),
+          onHorizontalDragEnd: (_) {
+            setState(() => _dragging = false);
+            widget.onDragEnd();
+          },
+          onHorizontalDragCancel: () {
+            setState(() => _dragging = false);
+            widget.onDragEnd();
+          },
+          onDoubleTap: widget.onReset,
+          // A wide, invisible grab area around a 1px line, so the border is
+          // easy to catch without taking space from either side.
+          child: SizedBox(
+            width: 9,
+            child: Center(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 120),
+                width: active ? 3 : 1,
+                color: active ? scheme.primary : Theme.of(context).dividerColor,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

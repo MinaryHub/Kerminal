@@ -8,7 +8,14 @@ class AppSettings {
     this.themeMode = ThemeMode.dark,
     this.fontSize = 14,
     this.terminalPaletteId = 'default',
+    this.sidebarWidth = defaultSidebarWidth,
   });
+
+  /// Width of the host-list sidebar beside the terminal on wide screens.
+  final double sidebarWidth;
+  static const defaultSidebarWidth = 300.0;
+  static const minSidebarWidth = 220.0;
+  static const maxSidebarWidth = 640.0;
 
   final ThemeMode themeMode;
   final double fontSize;
@@ -22,11 +29,13 @@ class AppSettings {
     ThemeMode? themeMode,
     double? fontSize,
     String? terminalPaletteId,
+    double? sidebarWidth,
   }) =>
       AppSettings(
         themeMode: themeMode ?? this.themeMode,
         fontSize: fontSize ?? this.fontSize,
         terminalPaletteId: terminalPaletteId ?? this.terminalPaletteId,
+        sidebarWidth: sidebarWidth ?? this.sidebarWidth,
       );
 }
 
@@ -41,6 +50,7 @@ class SettingsController extends Notifier<AppSettings> {
   static const _kTheme = 'settings.themeMode';
   static const _kFont = 'settings.fontSize';
   static const _kPalette = 'settings.terminalPalette';
+  static const _kSidebar = 'settings.sidebarWidth';
 
   SharedPreferences get _prefs => ref.read(sharedPreferencesProvider);
 
@@ -56,6 +66,8 @@ class SettingsController extends Notifier<AppSettings> {
           : ThemeMode.dark,
       fontSize: font,
       terminalPaletteId: _prefs.getString(_kPalette) ?? 'default',
+      sidebarWidth: (_prefs.getDouble(_kSidebar) ?? AppSettings.defaultSidebarWidth)
+          .clamp(AppSettings.minSidebarWidth, AppSettings.maxSidebarWidth),
     );
   }
 
@@ -68,6 +80,13 @@ class SettingsController extends Notifier<AppSettings> {
     final clamped = size.clamp(8.0, 28.0);
     await _prefs.setDouble(_kFont, clamped);
     state = state.copyWith(fontSize: clamped);
+  }
+
+  Future<void> setSidebarWidth(double width) async {
+    final clamped =
+        width.clamp(AppSettings.minSidebarWidth, AppSettings.maxSidebarWidth);
+    await _prefs.setDouble(_kSidebar, clamped);
+    state = state.copyWith(sidebarWidth: clamped);
   }
 
   Future<void> setTerminalPalette(String id) async {
