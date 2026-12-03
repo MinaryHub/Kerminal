@@ -72,11 +72,120 @@ class SshSession {
     // so, which is exactly what happens while the app sits in the background.
     Duration keepAliveInterval = const Duration(seconds: 20),
   }) async {
+    final client = await _openClient(
+      request,
+      verifyHostKey: verifyHostKey,
+      respondToPrompts: respondToPrompts,
+      timeout: timeout,
+      loginTimeout: loginTimeout,
+      keepAliveInterval: keepAliveInterval,
+    );
+
+    final SSHSession session;
+    try {
+      session = await client
+          .shell(
+            pty: SSHPtyConfig(
+              width: terminal.viewWidth,
+              height: terminal.viewHeight,
+            ),
+          )
+          .timeout(
+            timeout,
+            onTimeout: () => throw TimeoutException(
+              'The server did not open a shell.',
+              timeout,
+            ),
+          );
+    } catch (_) {
+      client.close();
+      rethrow;
+    }
+
+    // `exit` ends the shell channel, but OpenSSH keeps the connection itself
+    // open, so without this the tab would stay "connected" to nothing.
+    // ignore(): a channel error must not surface as an unhandled exception.
+    session.done.whenComplete(client.close).ignore();
+
+    // SSH output -> terminal.
+    session.stdout
+        .cast<List<int>>()
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .listen(terminal.write);
+    session.stderr
+        .cast<List<int>>()
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .listen(terminal.write);
+
+    // Terminal input -> SSH.
+    terminal.onOutput = (data) => session.write(utf8.encode(data));
+    terminal.onResize = (w, h, pw, ph) => session.resizeTerminal(w, h, pw, ph);
+
+    return SshSession._(client, session);
+  }
+
+  /// Dials [request] and logs in, returning the authenticated client.
+  ///
+  /// With a jump host, the jump host is opened first (recursively, for a
+  /// chain) and the connection to [request] runs through it as a forwarded
+  /// channel — what `ssh -J` does. Closing the returned client closes the
+  /// jump hosts under it, and a jump host dropping ends the client.
+  static Future<SSHClient> _openClient(
+    SshConnectionRequest request, {
+    required HostKeyVerifier? verifyHostKey,
+    required SshUserInfoResponder? respondToPrompts,
+    required Duration timeout,
+    required Duration loginTimeout,
+    required Duration keepAliveInterval,
+  }) async {
     // Parse the key before dialling: a wrong passphrase or a bad key must not
     // leave an open socket behind, and deserves a message the user can act on.
     final identities = request.authKind == SshAuthKind.key
         ? _parseKey(request.privateKeyPem, request.passphrase)
         : null;
+
+    final jumpRequest = request.jump;
+    SSHClient? jumpClient;
+    final SSHSocket socket;
+    if (jumpRequest == null) {
+      socket = await SSHSocket.connect(
+        request.host,
+        request.port,
+        timeout: timeout,
+      );
+    } else {
+      try {
+        jumpClient = await _openClient(
+          jumpRequest,
+          verifyHostKey: verifyHostKey,
+          respondToPrompts: respondToPrompts,
+          timeout: timeout,
+          loginTimeout: loginTimeout,
+          keepAliveInterval: keepAliveInterval,
+        );
+      } on SshJumpException {
+        rethrow; // Already names the hop that failed.
+      } catch (e) {
+        throw SshJumpException(jumpRequest.displayName, e);
+      }
+      try {
+        socket = await jumpClient
+            .forwardLocal(request.host, request.port)
+            .timeout(
+              timeout,
+              onTimeout: () => throw TimeoutException(
+                'No answer from ${request.host}:${request.port}.',
+                timeout,
+              ),
+            );
+      } catch (e) {
+        jumpClient.close();
+        throw SshJumpException(
+          jumpRequest.displayName,
+          'could not reach ${request.host}:${request.port} from there ($e)',
+        );
+      }
+    }
 
     // Login watchdog. dartssh2's own handshake/auth timeouts also run while a
     // host-key or 2FA dialog is open, so they would abort a user who is simply
@@ -102,12 +211,6 @@ class SshSession {
         arm();
       }
     }
-
-    final socket = await SSHSocket.connect(
-      request.host,
-      request.port,
-      timeout: timeout,
-    );
 
     final client = SSHClient(
       socket,
@@ -151,9 +254,13 @@ class SshSession {
                 ),
               ),
     );
+    if (jumpClient != null) {
+      // The jump host lives exactly as long as the connection through it.
+      final jump = jumpClient;
+      client.done.whenComplete(jump.close).ignore();
+    }
 
     arm();
-    final SSHSession session;
     try {
       await Future.any([
         client.authenticated,
@@ -165,46 +272,13 @@ class SshSession {
         ),
       ]);
       watchdog?.cancel();
-      session = await client
-          .shell(
-            pty: SSHPtyConfig(
-              width: terminal.viewWidth,
-              height: terminal.viewHeight,
-            ),
-          )
-          .timeout(
-            timeout,
-            onTimeout: () => throw TimeoutException(
-              'The server did not open a shell.',
-              timeout,
-            ),
-          );
     } catch (_) {
       watchdog?.cancel();
       client.close();
+      jumpClient?.close();
       rethrow;
     }
-
-    // `exit` ends the shell channel, but OpenSSH keeps the connection itself
-    // open, so without this the tab would stay "connected" to nothing.
-    // ignore(): a channel error must not surface as an unhandled exception.
-    session.done.whenComplete(client.close).ignore();
-
-    // SSH output -> terminal.
-    session.stdout
-        .cast<List<int>>()
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .listen(terminal.write);
-    session.stderr
-        .cast<List<int>>()
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .listen(terminal.write);
-
-    // Terminal input -> SSH.
-    terminal.onOutput = (data) => session.write(utf8.encode(data));
-    terminal.onResize = (w, h, pw, ph) => session.resizeTerminal(w, h, pw, ph);
-
-    return SshSession._(client, session);
+    return client;
   }
 
   bool get isClosed => _client.isClosed;
@@ -279,7 +353,34 @@ class SshKeyException implements Exception {
 /// on its own. A rejected password or key, an unusable private key, or a
 /// host-key refusal fail the same way every time, and retrying them only
 /// hammers the server — enough failed logins can get the client IP banned.
-bool isTransientConnectError(Object error) =>
-    error is! SSHAuthError &&
-    error is! SSHHostkeyError &&
-    error is! SshKeyException;
+bool isTransientConnectError(Object error) {
+  if (error is SshJumpException) {
+    final cause = error.cause;
+    // A target the jump host cannot reach is reported as text; treat it like
+    // any other network failure.
+    return cause is String || isTransientConnectError(cause);
+  }
+  return error is! SSHAuthError &&
+      error is! SSHHostkeyError &&
+      error is! SshKeyException;
+}
+
+/// Connecting through a jump host failed at the jump host (or at the hop from
+/// it to the next server). Names the hop so the user knows which server's
+/// password, key or address to fix.
+class SshJumpException implements Exception {
+  const SshJumpException(this.jumpName, this.cause);
+
+  /// Display name of the jump host.
+  final String jumpName;
+
+  /// The underlying error, or a description when it is not an exception.
+  final Object cause;
+
+  @override
+  String toString() {
+    final text = cause.toString();
+    return 'Jump host $jumpName: '
+        '${text.startsWith('Exception: ') ? text.substring(11) : text}';
+  }
+}

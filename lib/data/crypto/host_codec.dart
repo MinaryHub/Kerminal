@@ -19,6 +19,7 @@ class HostPayload {
     this.password,
     this.privateKeyPem,
     this.passphrase,
+    this.jumpHostId,
   });
 
   final String label;
@@ -31,6 +32,11 @@ class HostPayload {
   final String? privateKeyPem;
   final String? passphrase;
 
+  /// Id of the host to connect through. Ids are the cloud ids, so this holds
+  /// across the owner's devices. A sharee who lacks that host is told the
+  /// jump host is missing rather than being connected directly.
+  final String? jumpHostId;
+
   Map<String, dynamic> toJson() => {
     'label': label,
     'hostname': hostname,
@@ -41,6 +47,8 @@ class HostPayload {
     'password': password,
     'privateKeyPem': privateKeyPem,
     'passphrase': passphrase,
+    // Omitted when unset, so hosts without one encrypt exactly as before.
+    if (jumpHostId != null) 'jumpHostId': jumpHostId,
   };
 
   factory HostPayload.fromJson(Map<String, dynamic> j) => HostPayload(
@@ -55,6 +63,7 @@ class HostPayload {
     password: j['password'] as String?,
     privateKeyPem: j['privateKeyPem'] as String?,
     passphrase: j['passphrase'] as String?,
+    jumpHostId: j['jumpHostId'] as String?,
   );
 }
 

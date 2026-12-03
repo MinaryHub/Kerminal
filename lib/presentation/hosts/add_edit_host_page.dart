@@ -34,6 +34,9 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
   final _groupFocus = FocusNode();
 
   late AuthMethod _authMethod;
+
+  /// The host to connect through; null connects directly.
+  String? _jumpHostId;
   bool _obscure = true;
   bool _saving = false;
 
@@ -47,6 +50,7 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
     _user = TextEditingController(text: e?.username ?? '');
     _group = TextEditingController(text: e?.groupName ?? '');
     _authMethod = e?.authMethod ?? AuthMethod.password;
+    _jumpHostId = e?.jumpHostId;
   }
 
   @override
@@ -82,6 +86,7 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
             password: _password.text,
             privateKeyPem: _privateKey.text,
             passphrase: _passphrase.text,
+            jumpHostId: _jumpHostId,
           );
       // Best-effort end-to-end-encrypted upload; local save already succeeded.
       // Only owned hosts sync — shared-in hosts are read-only (copy to edit),
@@ -289,6 +294,12 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
                 );
               },
             ),
+            const SizedBox(height: 12),
+            _JumpHostField(
+              selfId: widget.existing?.id,
+              value: _jumpHostId,
+              onChanged: (id) => setState(() => _jumpHostId = id),
+            ),
             const SizedBox(height: 20),
             SegmentedButton<AuthMethod>(
               segments: const [
@@ -377,6 +388,81 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Picks another saved server to connect through (a bastion), or Direct.
+///
+/// Servers that already connect through this one are left out: choosing one
+/// would make a loop that can never connect.
+class _JumpHostField extends ConsumerWidget {
+  const _JumpHostField({
+    required this.selfId,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String? selfId;
+  final String? value;
+  final ValueChanged<String?> onChanged;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final hosts = ref.watch(hostsProvider).asData?.value ?? const <Host>[];
+    final byId = {for (final h in hosts) h.id: h};
+
+    bool goesThroughSelf(Host h) {
+      if (selfId == null) return false;
+      String? id = h.id;
+      for (var hop = 0; id != null && hop <= 8; hop++) {
+        if (id == selfId) return true;
+        id = byId[id]?.jumpHostId;
+      }
+      return false;
+    }
+
+    final choices = hosts.where((h) => !goesThroughSelf(h)).toList()
+      ..sort((a, b) => a.label.toLowerCase().compareTo(b.label.toLowerCase()));
+    final missing = value != null && !byId.containsKey(value);
+
+    String address(Host h) => h.username.isEmpty
+        ? '${h.hostname}:${h.port}'
+        : '${h.username}@${h.hostname}:${h.port}';
+
+    return DropdownButtonFormField<String?>(
+      initialValue: value,
+      isExpanded: true,
+      decoration: InputDecoration(
+        labelText: 'Connect through (jump host)',
+        helperText: missing
+            ? 'The saved jump host is not on this device — pick another'
+            : 'For servers reachable only via a bastion (ssh -J)',
+        helperStyle: missing
+            ? TextStyle(color: Theme.of(context).colorScheme.error)
+            : null,
+        prefixIcon: const Icon(Icons.alt_route),
+      ),
+      items: [
+        const DropdownMenuItem<String?>(
+          value: null,
+          child: Text('Direct (no jump host)'),
+        ),
+        if (missing)
+          DropdownMenuItem<String?>(
+            value: value,
+            child: const Text('Missing jump host'),
+          ),
+        for (final h in choices)
+          DropdownMenuItem<String?>(
+            value: h.id,
+            child: Text(
+              '${h.label}  ·  ${address(h)}',
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+      ],
+      onChanged: onChanged,
     );
   }
 }

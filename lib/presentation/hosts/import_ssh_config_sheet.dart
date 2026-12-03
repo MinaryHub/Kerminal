@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../application/providers.dart';
+import '../../application/ssh_config_import.dart';
 import '../../data/ssh/ssh_config_parser.dart';
 import '../../data/ssh/ssh_config_reader.dart';
 import '../../domain/entities/host.dart';
@@ -40,17 +41,18 @@ class _ImportSheetState extends ConsumerState<_ImportSheet> {
 
   Future<void> _load() async {
     final content = await readSshConfig();
-    final hosts =
-        content == null ? <SshConfigHost>[] : const SshConfigParser().parse(content);
+    final hosts = content == null
+        ? <SshConfigHost>[]
+        : const SshConfigParser().parse(content);
     // Anything already saved under the same address+user is skipped by default,
     // so running this twice doesn't produce duplicates.
     final existing = ref.read(hostsProvider).asData?.value ?? const <Host>[];
     bool isNew(SshConfigHost h) => !existing.any(
-          (e) =>
-              e.hostname.toLowerCase() == h.hostname.toLowerCase() &&
-              e.port == h.port &&
-              e.username.toLowerCase() == h.username.toLowerCase(),
-        );
+      (e) =>
+          e.hostname.toLowerCase() == h.hostname.toLowerCase() &&
+          e.port == h.port &&
+          e.username.toLowerCase() == h.username.toLowerCase(),
+    );
     if (!mounted) return;
     setState(() {
       _found = hosts;
@@ -62,39 +64,33 @@ class _ImportSheetState extends ConsumerState<_ImportSheet> {
   }
 
   Future<void> _import() async {
-    final chosen =
-        _found!.where((h) => _selected.contains(h.alias)).toList();
+    final chosen = _found!.where((h) => _selected.contains(h.alias)).toList();
     if (chosen.isEmpty) return;
     setState(() => _importing = true);
     final messenger = ScaffoldMessenger.of(context);
-    final service = ref.read(hostServiceProvider);
-    var added = 0;
-    for (final h in chosen) {
-      try {
-        // No secret: the config only points at a key file, and reading private
-        // keys off disk without the user's say-so would be wrong. They fill in
-        // the password or key when they first connect.
-        await service.saveHost(
-          label: h.alias,
-          hostname: h.hostname,
-          port: h.port,
-          username: h.username,
-          groupName: 'Imported',
-          authMethod:
-              h.identityFile != null ? AuthMethod.sshKey : AuthMethod.password,
-        );
-        added++;
-      } catch (_) {/* skip the entry, keep importing the rest */}
-    }
+    final result = await importSshConfigHosts(
+      ref.read(hostServiceProvider),
+      all: _found!,
+      chosen: chosen.map((h) => h.alias).toSet(),
+      saved: ref.read(hostsProvider).asData?.value ?? const <Host>[],
+    );
     if (!mounted) return;
     Navigator.pop(context);
+    final added = result.added;
+    final extra = result.addedForJumps == 0
+        ? ''
+        : ' (${result.addedForJumps} of them as jump hosts)';
+    final direct = result.unsupportedJumps.isEmpty
+        ? ''
+        : ' ${result.unsupportedJumps.join(', ')}: jump host not set up — '
+              'edit to choose one.';
     messenger.showSnackBar(
       SnackBar(
         content: Text(
           added == 0
               ? 'Nothing was imported.'
-              : 'Imported $added server(s). Add a password or key before '
-                  'connecting.',
+              : 'Imported $added server(s)$extra. Add a password or key '
+                    'before connecting.$direct',
         ),
       ),
     );
@@ -142,36 +138,7 @@ class _ImportSheetState extends ConsumerState<_ImportSheet> {
               ),
               child: ListView(
                 shrinkWrap: true,
-                children: [
-                  for (final h in _found!)
-                    CheckboxListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      value: _selected.contains(h.alias),
-                      onChanged: (on) => setState(() {
-                        if (on ?? false) {
-                          _selected.add(h.alias);
-                        } else {
-                          _selected.remove(h.alias);
-                        }
-                      }),
-                      title: Text(h.alias),
-                      subtitle: Text(
-                        [
-                          h.username.isEmpty
-                              ? '${h.hostname}:${h.port}'
-                              : '${h.username}@${h.hostname}:${h.port}',
-                          // Kerminal cannot chain through a bastion yet, so say
-                          // so instead of importing something that won't work.
-                          if (h.needsJumpHost)
-                            'needs jump host ${h.proxyJump} — not supported yet',
-                        ].join('  ·  '),
-                        style: TextStyle(
-                          color: h.needsJumpHost ? scheme.error : null,
-                        ),
-                      ),
-                    ),
-                ],
+                children: [for (final h in _found!) _entryTile(h, scheme)],
               ),
             ),
           ],
@@ -204,6 +171,43 @@ class _ImportSheetState extends ConsumerState<_ImportSheet> {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _entryTile(SshConfigHost h, ColorScheme scheme) {
+    final saved = ref.read(hostsProvider).asData?.value ?? const <Host>[];
+    final jump = resolveProxyJump(h, _found!, saved);
+    final (String? via, bool problem) = switch (jump) {
+      null => (null, false),
+      ConfigJump(:final alias) => ('via $alias', false),
+      SavedJump(:final host) => ('via ${host.label}', false),
+      NewJump() => ('via ${jump.label} (added too)', false),
+      UnsupportedJump(:final reason) => (
+        'jump host is $reason — imported as direct',
+        true,
+      ),
+    };
+    return CheckboxListTile(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      value: _selected.contains(h.alias),
+      onChanged: (on) => setState(() {
+        if (on ?? false) {
+          _selected.add(h.alias);
+        } else {
+          _selected.remove(h.alias);
+        }
+      }),
+      title: Text(h.alias),
+      subtitle: Text(
+        [
+          h.username.isEmpty
+              ? '${h.hostname}:${h.port}'
+              : '${h.username}@${h.hostname}:${h.port}',
+          ?via,
+        ].join('  ·  '),
+        style: TextStyle(color: problem ? scheme.error : null),
       ),
     );
   }

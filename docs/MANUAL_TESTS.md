@@ -108,7 +108,7 @@ OTP를 요구하는 서버가 필요합니다. 없으면 이 항목은 건너뛰
 1. 서버 목록 ⋮ → **Import from ~/.ssh/config**
 2. 목록에 실제 항목들이 뜨는지, **`Host *` 같은 패턴이 빠져 있는지**
 3. 이미 저장된 서버가 **기본 해제** 상태인지
-4. `ProxyJump`가 있는 항목에 **"needs jump host … not supported yet"** 표시
+4. `ProxyJump`가 있는 항목에 **`via <점프 호스트>`** 가 표시되고, 가져온 뒤 그 서버의 편집 화면에 점프 호스트가 선택돼 있는지
 5. 가져오기 → `Imported` 그룹에 들어가고, **비밀번호/키는 비어 있는지**
 6. 같은 작업을 **한 번 더** 실행 → 중복이 생기지 않는지
 
@@ -152,6 +152,22 @@ OTP를 요구하는 서버가 필요합니다. 없으면 이 항목은 건너뛰
 5. tmux에서 `set -g set-clipboard on` 후 복사 모드로 복사 → 기기 클립보드에 들어오고
    "Copied from the server" 알림이 뜨는지
 6. `printf '\e]52;c;aGVsbG8=\a'` → 클립보드에 `hello`가 들어오는지
+
+---
+
+## K. 점프 호스트 (1.9.0)
+
+1. 중간 서버(bastion)를 하나 저장 → 내부 서버 편집 → **Connect through** 에서 bastion 선택 → 저장
+2. 목록에 `… · via bastion` 이 보이는지, 접속하면 터미널 상단에도 `via bastion` 이 보이는지
+3. 접속 시 호스트 키 확인이 **bastion → 내부 서버** 순서로 뜨는지(처음 한 번)
+4. 접속 후 `echo $SSH_CONNECTION` → 첫 번째 IP가 **bastion의 IP**인지(직접 연결이 아닌지)
+5. bastion 비밀번호를 틀리게 바꿔 접속 → "Jump host bastion: …" 메시지, 자동 재시도가 없는지
+6. bastion을 삭제하려 하면 "…connect through this server" 경고가 뜨는지
+7. 두 서버가 서로를 점프 호스트로 고르려 하면 목록에 나오지 않거나 저장이 거절되는지
+8. 휴대폰에서 bastion 경유 접속 후 앱 전환 → 돌아왔을 때 자동 재접속되는지
+
+> 개발용: 로컬 sshd 두 개(2201 bastion, 2202 target)를 띄우고
+> `KERMINAL_SSH_IT=1 flutter test test/ssh_jump_integration_test.dart` 로 실제 접속을 검증할 수 있습니다.
 
 ---
 
