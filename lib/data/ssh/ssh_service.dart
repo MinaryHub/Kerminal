@@ -312,6 +312,10 @@ class SshSession {
     }
   }
 
+  /// Opens a channel from the server to [host]:[port] for a port forward.
+  Future<SSHSocket> openTunnel(String host, int port) =>
+      _client.forwardLocal(host, port);
+
   /// Opens an SFTP channel on this connection for file transfer.
   ///
   /// Reuses the authenticated session rather than dialling again, so the user is

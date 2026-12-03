@@ -5,11 +5,57 @@ import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
 
 import '../core/osc52.dart';
+import '../data/ssh/port_forwarder.dart';
 import '../data/ssh/sftp_service.dart';
 import '../data/ssh/ssh_service.dart';
+import '../domain/entities/port_forward.dart';
 import '../domain/entities/ssh_connection_request.dart';
 
 enum SshConnectionStatus { idle, connecting, connected, failed, closed }
+
+enum ForwardStatus {
+  /// Enabled, waiting for the connection to come up.
+  waiting,
+
+  /// Listening on the local port.
+  listening,
+
+  /// Could not open the local port; see [ForwardState.error].
+  failed,
+
+  /// Switched off for this session.
+  off,
+}
+
+/// One port forward of a session and how it is doing.
+class ForwardState {
+  ForwardState._(this.rule);
+
+  final PortForward rule;
+
+  bool _enabled = true;
+  bool get enabled => _enabled;
+
+  ForwardStatus _status = ForwardStatus.waiting;
+  ForwardStatus get status => _status;
+
+  /// Why the port could not be opened, or what went wrong with the last
+  /// connection through it.
+  String? _error;
+  String? get error => _error;
+
+  int _connections = 0;
+  int get connections => _connections;
+
+  LocalForwardListener? _listener;
+
+  /// A bind is in flight; a second start must not race it for the port.
+  bool _starting = false;
+}
+
+class _Signal extends ChangeNotifier {
+  void ping() => notifyListeners();
+}
 
 /// Owns a single terminal + SSH session and exposes its lifecycle to the UI.
 ///
@@ -25,6 +71,129 @@ class SshTerminalController extends ChangeNotifier {
   }
 
   final Terminal terminal = Terminal(maxLines: 10000);
+
+  // ---- Port forwards ------------------------------------------------------
+
+  List<ForwardState> _forwards = [];
+  bool _forwardsLoaded = false;
+  final _forwardsSignal = _Signal();
+
+  /// This session's port forwards, in order.
+  List<ForwardState> get forwards => List.unmodifiable(_forwards);
+
+  /// Fires when a forward starts, stops, fails or carries a connection. Kept
+  /// apart from the controller's own notifications, which move keyboard
+  /// focus to the terminal.
+  Listenable get forwardsListenable => _forwardsSignal;
+
+  /// Forwards as rules, e.g. to save them back to the host.
+  List<PortForward> get forwardRules => [for (final f in _forwards) f.rule];
+
+  /// Adds a forward to this session and opens it if connected. Returns an
+  /// error message instead when the local port is already taken by another
+  /// forward of this session.
+  String? addForward(PortForward rule) {
+    if (_forwards.any((f) => f.rule.localPort == rule.localPort)) {
+      return 'Local port ${rule.localPort} is already forwarded here.';
+    }
+    final state = ForwardState._(rule);
+    _forwards = [..._forwards, state];
+    _forwardsSignal.ping();
+    _startForward(state);
+    return null;
+  }
+
+  void removeForward(ForwardState state) {
+    _closeForward(state);
+    _forwards = [..._forwards]..remove(state);
+    _forwardsSignal.ping();
+  }
+
+  /// Switches a forward on or off for this session.
+  void setForwardEnabled(ForwardState state, bool enabled) {
+    if (state._enabled == enabled) return;
+    state._enabled = enabled;
+    if (enabled) {
+      state._status = ForwardStatus.waiting;
+      _startForward(state);
+    } else {
+      _closeForward(state);
+      state._status = ForwardStatus.off;
+    }
+    _forwardsSignal.ping();
+  }
+
+  void _startForwards() {
+    for (final f in _forwards) {
+      _startForward(f);
+    }
+  }
+
+  Future<void> _startForward(ForwardState f) async {
+    final session = _session;
+    if (session == null ||
+        !isConnected ||
+        !f._enabled ||
+        f._listener != null ||
+        f._starting ||
+        !portForwardingSupported) {
+      return;
+    }
+    final generation = _generation;
+    f._starting = true;
+    f._status = ForwardStatus.waiting;
+    try {
+      late final LocalForwardListener listener;
+      listener = await listenLocalForward(
+        f.rule,
+        session.openTunnel,
+        onChange: () {
+          f._connections = listener.connections;
+          _forwardsSignal.ping();
+        },
+        onConnectionError: (e) {
+          f._error = 'Last connection failed: ${_describe(e)}';
+          _forwardsSignal.ping();
+        },
+      );
+      // The link dropped, the forward was switched off or removed meanwhile.
+      if (_disposed ||
+          generation != _generation ||
+          !f._enabled ||
+          !_forwards.contains(f) ||
+          f._listener != null) {
+        await listener.close();
+        return;
+      }
+      f._listener = listener;
+      f._status = ForwardStatus.listening;
+      f._error = null;
+    } on PortForwardException catch (e) {
+      if (_disposed || generation != _generation) return;
+      f._status = ForwardStatus.failed;
+      f._error = e.message;
+    } finally {
+      f._starting = false;
+    }
+    if (!_disposed) _forwardsSignal.ping();
+  }
+
+  void _closeForward(ForwardState f) {
+    f._listener?.close().ignore();
+    f._listener = null;
+    f._connections = 0;
+  }
+
+  /// Closes every listener (the link is gone); enabled forwards wait to be
+  /// reopened by the next connection.
+  void _stopForwards() {
+    for (final f in _forwards) {
+      _closeForward(f);
+      f._status = f._enabled ? ForwardStatus.waiting : ForwardStatus.off;
+      if (f._status == ForwardStatus.waiting) f._error = null;
+    }
+    if (!_disposed) _forwardsSignal.ping();
+  }
 
   /// Told when the server put text on the clipboard (OSC 52), so the screen
   /// can say so: a clipboard that changes on its own is otherwise a mystery.
@@ -121,6 +290,10 @@ class SshTerminalController extends ChangeNotifier {
     _request = request;
     _verifyHostKey = verifyHostKey;
     _respondToPrompts = respondToPrompts;
+    if (!_forwardsLoaded) {
+      _forwardsLoaded = true;
+      _forwards = [for (final r in request.forwards) ForwardState._(r)];
+    }
     if (_status == SshConnectionStatus.connecting || isConnected) {
       return _inFlight ?? Future<void>.value();
     }
@@ -246,11 +419,13 @@ class SshTerminalController extends ChangeNotifier {
       _autoRetrying = false;
       _retryAttempt = 0;
       _setStatus(SshConnectionStatus.connected);
+      _startForwards();
 
       // React to remote-initiated teardown.
       session.done.whenComplete(() {
         if (_disposed || generation != _generation) return;
         _session = null;
+        _stopForwards();
         final code = session.exitCode;
         _shellExited = code != null;
         terminal.write(
@@ -303,6 +478,7 @@ class SshTerminalController extends ChangeNotifier {
   /// Closes the live link and invalidates its callbacks.
   void _teardown() {
     _generation++;
+    _stopForwards();
     final session = _session;
     _session = null;
     try {
@@ -330,6 +506,7 @@ class SshTerminalController extends ChangeNotifier {
     _disposed = true;
     _cancelRetry();
     _teardown();
+    _forwardsSignal.dispose();
     super.dispose();
   }
 }

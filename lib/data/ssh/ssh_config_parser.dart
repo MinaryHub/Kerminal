@@ -1,3 +1,5 @@
+import '../../domain/entities/port_forward.dart';
+
 /// One host entry recovered from an OpenSSH `config` file.
 class SshConfigHost {
   const SshConfigHost({
@@ -7,6 +9,7 @@ class SshConfigHost {
     required this.username,
     this.identityFile,
     this.proxyJump,
+    this.localForwards = const [],
   });
 
   /// The name after `Host` — what the user types as `ssh <alias>`.
@@ -28,6 +31,9 @@ class SshConfigHost {
   /// turns it into a link to the matching saved server (see
   /// `resolveProxyJump`).
   final String? proxyJump;
+
+  /// `LocalForward` lines (TCP ports only; socket paths are skipped).
+  final List<PortForward> localForwards;
 
   bool get needsJumpHost => proxyJump != null && proxyJump!.isNotEmpty;
 }
@@ -56,6 +62,7 @@ class SshConfigParser {
     String? user;
     String? identityFile;
     String? proxyJump;
+    var forwards = <PortForward>[];
 
     void flush() {
       // Values are always dropped at a block boundary, even when the block was
@@ -67,8 +74,10 @@ class SshConfigParser {
       final blockUser = user;
       final blockIdentity = identityFile;
       final blockJump = proxyJump;
+      final blockForwards = forwards;
       aliases = null;
       hostname = port = user = identityFile = proxyJump = null;
+      forwards = <PortForward>[];
       if (blockAliases == null) return;
 
       // A missing, junk or out-of-range port falls back to the default rather
@@ -96,6 +105,7 @@ class SshConfigParser {
             username: (blockUser ?? '').trim(),
             identityFile: blockIdentity?.trim(),
             proxyJump: blockJump?.trim(),
+            localForwards: List.unmodifiable(blockForwards),
           ),
         );
       }
@@ -131,10 +141,47 @@ class SshConfigParser {
           identityFile ??= _unquote(value);
         case 'proxyjump':
           proxyJump ??= _unquote(value);
+        case 'localforward':
+          // Unlike most directives, every LocalForward line applies.
+          final f = parseLocalForward(value);
+          if (f != null &&
+              !forwards.any((e) => e.localPort == f.localPort)) {
+            forwards.add(f);
+          }
       }
     }
     flush();
     return hosts;
+  }
+
+  /// Reads `[bind:]port host:hostport` (IPv6 hosts in brackets). Returns null
+  /// for Unix socket paths and anything unreadable. The bind address is
+  /// ignored: Kerminal always binds the loopback address.
+  static PortForward? parseLocalForward(String value) {
+    final parts = value.trim().split(RegExp(r'\s+'));
+    if (parts.length != 2) return null;
+    final listen = parts[0];
+    final dest = parts[1];
+    if (listen.contains('/') || dest.contains('/')) return null;
+
+    final localPort = int.tryParse(listen.substring(listen.lastIndexOf(':') + 1));
+    final colon = dest.lastIndexOf(':');
+    if (colon <= 0) return null;
+    final remotePort = int.tryParse(dest.substring(colon + 1));
+    var host = dest.substring(0, colon);
+    if (host.startsWith('[') && host.endsWith(']')) {
+      host = host.substring(1, host.length - 1);
+    }
+    if (!PortForward.validPort(localPort) ||
+        !PortForward.validPort(remotePort) ||
+        host.isEmpty) {
+      return null;
+    }
+    return PortForward(
+      localPort: localPort!,
+      remoteHost: host,
+      remotePort: remotePort!,
+    );
   }
 
   String _unquote(String value) {

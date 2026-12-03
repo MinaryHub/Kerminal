@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../../domain/entities/host.dart';
+import '../../domain/entities/port_forward.dart';
 import 'symmetric_crypto.dart';
 
 /// The full, decrypted representation of a host as it travels to/from the
@@ -20,6 +21,7 @@ class HostPayload {
     this.privateKeyPem,
     this.passphrase,
     this.jumpHostId,
+    this.portForwards = const [],
   });
 
   final String label;
@@ -37,6 +39,8 @@ class HostPayload {
   /// jump host is missing rather than being connected directly.
   final String? jumpHostId;
 
+  final List<PortForward> portForwards;
+
   Map<String, dynamic> toJson() => {
     'label': label,
     'hostname': hostname,
@@ -49,6 +53,8 @@ class HostPayload {
     'passphrase': passphrase,
     // Omitted when unset, so hosts without one encrypt exactly as before.
     if (jumpHostId != null) 'jumpHostId': jumpHostId,
+    if (portForwards.isNotEmpty)
+      'portForwards': PortForward.listToJson(portForwards),
   };
 
   factory HostPayload.fromJson(Map<String, dynamic> j) => HostPayload(
@@ -64,6 +70,7 @@ class HostPayload {
     privateKeyPem: j['privateKeyPem'] as String?,
     passphrase: j['passphrase'] as String?,
     jumpHostId: j['jumpHostId'] as String?,
+    portForwards: PortForward.listFromJson(j['portForwards']),
   );
 }
 

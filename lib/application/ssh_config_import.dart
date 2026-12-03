@@ -173,6 +173,7 @@ Future<SshConfigImportResult> importSshConfigHosts(
           ? AuthMethod.sshKey
           : AuthMethod.password,
       jumpHostId: jumpId,
+      portForwards: c.localForwards,
     );
     added++;
     return ids[c.alias] = host.id;

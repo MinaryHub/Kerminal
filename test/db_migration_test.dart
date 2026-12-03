@@ -2,9 +2,10 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kerminal/data/local/app_database.dart';
 import 'package:kerminal/data/repositories/drift_host_repository.dart';
+import 'package:kerminal/domain/entities/port_forward.dart';
 
 void main() {
-  test('a version 1 database upgrades and keeps its hosts', () async {
+  test('a version 1 database upgrades to 3 and keeps its hosts', () async {
     // The schema exactly as version 1 created it, with one saved host.
     final executor = NativeDatabase.memory(
       setup: (db) {
@@ -30,13 +31,20 @@ void main() {
     expect(before!.label, 'web');
     expect(before.jumpHostId, isNull);
 
-    await repo.upsertHost(before.copyWith(jumpHostId: 'bastion'));
-    expect((await repo.getHost('h1'))!.jumpHostId, 'bastion');
+    expect(before.portForwards, isEmpty);
+
+    const fwd = PortForward(localPort: 15432, remotePort: 5432);
+    await repo.upsertHost(
+      before.copyWith(jumpHostId: 'bastion', portForwards: [fwd]),
+    );
+    final after = (await repo.getHost('h1'))!;
+    expect(after.jumpHostId, 'bastion');
+    expect(after.portForwards, [fwd]);
 
     final version = await db
         .customSelect('PRAGMA user_version')
         .map((r) => r.read<int>('user_version'))
         .getSingle();
-    expect(version, 2);
+    expect(version, 3);
   });
 }

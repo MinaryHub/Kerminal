@@ -5,7 +5,10 @@ import 'package:go_router/go_router.dart';
 
 import '../../application/providers.dart';
 import '../../data/ssh/key_generator.dart';
+import '../../data/ssh/port_forwarder.dart' show portForwardingSupported;
 import '../../domain/entities/host.dart';
+import '../../domain/entities/port_forward.dart';
+import 'port_forward_dialog.dart';
 
 /// Create or edit a saved host. Secrets entered here are written to the secure
 /// vault by [HostService]; only non-secret metadata reaches the database.
@@ -37,6 +40,9 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
 
   /// The host to connect through; null connects directly.
   String? _jumpHostId;
+
+  /// Port forwards opened whenever this server is connected.
+  late List<PortForward> _forwards;
   bool _obscure = true;
   bool _saving = false;
 
@@ -51,6 +57,27 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
     _group = TextEditingController(text: e?.groupName ?? '');
     _authMethod = e?.authMethod ?? AuthMethod.password;
     _jumpHostId = e?.jumpHostId;
+    _forwards = [...?e?.portForwards];
+  }
+
+  Future<void> _editForward([int? index]) async {
+    final current = index == null ? null : _forwards[index];
+    final result = await showPortForwardDialog(
+      context,
+      initial: current,
+      taken: {
+        for (final f in _forwards)
+          if (f != current) f.localPort,
+      },
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      if (index == null) {
+        _forwards = [..._forwards, result];
+      } else {
+        _forwards = [..._forwards]..[index] = result;
+      }
+    });
   }
 
   @override
@@ -87,6 +114,7 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
             privateKeyPem: _privateKey.text,
             passphrase: _passphrase.text,
             jumpHostId: _jumpHostId,
+            portForwards: _forwards,
           );
       // Best-effort end-to-end-encrypted upload; local save already succeeded.
       // Only owned hosts sync — shared-in hosts are read-only (copy to edit),
@@ -300,6 +328,14 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
               value: _jumpHostId,
               onChanged: (id) => setState(() => _jumpHostId = id),
             ),
+            const SizedBox(height: 12),
+            _ForwardsSection(
+              forwards: _forwards,
+              onAdd: () => _editForward(),
+              onEdit: _editForward,
+              onRemove: (i) =>
+                  setState(() => _forwards = [..._forwards]..removeAt(i)),
+            ),
             const SizedBox(height: 20),
             SegmentedButton<AuthMethod>(
               segments: const [
@@ -463,6 +499,73 @@ class _JumpHostField extends ConsumerWidget {
           ),
       ],
       onChanged: onChanged,
+    );
+  }
+}
+
+/// The server's port forwards, opened automatically on every connect.
+class _ForwardsSection extends StatelessWidget {
+  const _ForwardsSection({
+    required this.forwards,
+    required this.onAdd,
+    required this.onEdit,
+    required this.onRemove,
+  });
+
+  final List<PortForward> forwards;
+  final VoidCallback onAdd;
+  final ValueChanged<int> onEdit;
+  final ValueChanged<int> onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(Icons.swap_horiz, color: scheme.onSurfaceVariant),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'Port forwarding',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+            ),
+            TextButton.icon(
+              onPressed: onAdd,
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('Add forward'),
+            ),
+          ],
+        ),
+        if (forwards.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(left: 36),
+            child: Text(
+              portForwardingSupported
+                  ? 'None. Opened automatically each time you connect.'
+                  : 'Opened on desktop and mobile apps; not in the browser.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        for (var i = 0; i < forwards.length; i++)
+          ListTile(
+            dense: true,
+            contentPadding: const EdgeInsets.only(left: 36),
+            title: Text(forwards[i].title),
+            subtitle: forwards[i].label.isEmpty
+                ? null
+                : Text(forwards[i].route),
+            onTap: () => onEdit(i),
+            trailing: IconButton(
+              tooltip: 'Remove',
+              icon: const Icon(Icons.close, size: 18),
+              onPressed: () => onRemove(i),
+            ),
+          ),
+      ],
     );
   }
 }

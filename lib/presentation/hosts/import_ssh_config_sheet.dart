@@ -206,6 +206,9 @@ class _ImportSheetState extends ConsumerState<_ImportSheet> {
               ? '${h.hostname}:${h.port}'
               : '${h.username}@${h.hostname}:${h.port}',
           ?via,
+          if (h.localForwards.isNotEmpty)
+            '${h.localForwards.length} port forward'
+                '${h.localForwards.length == 1 ? '' : 's'}',
         ].join('  ·  '),
         style: TextStyle(color: problem ? scheme.error : null),
       ),
