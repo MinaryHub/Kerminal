@@ -20,6 +20,7 @@ class SshConnectionRequest {
     this.forwards = const [],
     this.persistentSession = false,
     this.tmuxSession,
+    this.production = false,
   });
 
   final String host;
@@ -57,6 +58,9 @@ class SshConnectionRequest {
   /// `tmux.dart`). Null runs a plain shell.
   final String? tmuxSession;
 
+  /// The host is marked as production (red warning colour).
+  final bool production;
+
   /// The same request, attached to tmux session [name] (null: plain shell).
   SshConnectionRequest withTmuxSession(String? name) => SshConnectionRequest(
         host: host,
@@ -72,6 +76,7 @@ class SshConnectionRequest {
         forwards: forwards,
         persistentSession: persistentSession,
         tmuxSession: name,
+        production: production,
       );
 
   String get displayName => label?.isNotEmpty == true

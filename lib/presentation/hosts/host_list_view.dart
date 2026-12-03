@@ -12,6 +12,7 @@ import '../../data/remote/host_sync_service.dart';
 import '../../domain/entities/host.dart';
 import '../../domain/entities/ssh_connection_request.dart';
 import '../terminal/host_key_prompt.dart';
+import '../terminal/session_palette.dart';
 import '../terminal/user_info_prompt.dart';
 import 'history_sheets.dart';
 import 'share_group_sheet.dart';
@@ -187,6 +188,7 @@ class _HostListViewState extends ConsumerState<HostListView> {
       passphrase: p.passphrase,
       portForwards: p.portForwards,
       persistentSession: p.persistentSession,
+      production: p.production,
       // Keep going through the same bastion, when this device has it (a
       // copy of a shared server may point at one only its owner has).
       jumpHostId: (ref.read(hostsProvider).asData?.value ?? const <Host>[])
@@ -603,10 +605,15 @@ class _HostTile extends ConsumerWidget {
       onTap: onTap,
       leading: Icon(
         host.authMethod == AuthMethod.sshKey ? Icons.key : Icons.dns_outlined,
+        color: host.production ? kProductionRed : null,
       ),
       title: Row(
         children: [
           Flexible(child: Text(host.label, overflow: TextOverflow.ellipsis)),
+          if (host.production) ...[
+            const SizedBox(width: 8),
+            const ProductionBadge(),
+          ],
           if (sharedIn) ...[
             const SizedBox(width: 8),
             _ShareChip(

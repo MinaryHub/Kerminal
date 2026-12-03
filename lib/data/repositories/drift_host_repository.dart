@@ -30,6 +30,7 @@ class DriftHostRepository implements HostRepository {
         jumpHostId: row.jumpHostId,
         portForwards: _decodeForwards(row.portForwards),
         persistentSession: row.persistentSession,
+        production: row.production,
       );
 
   static List<PortForward> _decodeForwards(String? text) {
@@ -57,6 +58,7 @@ class DriftHostRepository implements HostRepository {
               : jsonEncode(PortForward.listToJson(host.portForwards)),
         ),
         persistentSession: Value(host.persistentSession),
+        production: Value(host.production),
       );
 
   @override

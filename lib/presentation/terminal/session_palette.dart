@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../domain/entities/ssh_connection_request.dart';
+
 /// Distinct accent colors assigned per open session (by tab order). The same
 /// color marks a session's tab and its terminal header/border, so it is always
 /// obvious which host the visible terminal belongs to — reducing the risk of
@@ -16,3 +18,34 @@ const List<Color> kSessionPalette = [
 ];
 
 Color sessionAccent(int index) => kSessionPalette[index % kSessionPalette.length];
+
+/// Red for servers marked as production. Kept out of [kSessionPalette] so a
+/// red tab always means production.
+const kProductionRed = Color(0xFFE53935);
+
+/// The accent for the tab at [index]: production red, or the palette colour.
+Color sessionAccentFor(SshConnectionRequest request, int index) =>
+    request.production ? kProductionRed : sessionAccent(index);
+
+/// The small red "PROD" label next to a production server's name.
+class ProductionBadge extends StatelessWidget {
+  const ProductionBadge({super.key});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+        decoration: BoxDecoration(
+          color: kProductionRed,
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: const Text(
+          'PROD',
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.5,
+          ),
+        ),
+      );
+}

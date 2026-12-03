@@ -3,14 +3,17 @@ package kr.minary.kerminal
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
-class MainActivity : FlutterActivity() {
+// A fragment activity: the biometric prompt used for app lock (local_auth)
+// needs one.
+class MainActivity : FlutterFragmentActivity() {
 
     private companion object {
         const val CHANNEL = "kerminal/session_keep_alive"
+        const val DEVICE_CHANNEL = "kerminal/device"
         const val NOTIFICATION_PERMISSION_REQUEST = 1002
     }
 
@@ -29,6 +32,15 @@ class MainActivity : FlutterActivity() {
                         SessionKeepAliveService.stop(this)
                         result.success(true)
                     }
+                    else -> result.notImplemented()
+                }
+            }
+        // App lock is only offered from Android 9, where the system draws the
+        // biometric prompt itself.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DEVICE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "sdkInt" -> result.success(Build.VERSION.SDK_INT)
                     else -> result.notImplemented()
                 }
             }

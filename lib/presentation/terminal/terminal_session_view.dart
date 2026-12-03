@@ -16,6 +16,7 @@ import '../../domain/entities/ssh_connection_request.dart';
 import 'port_forwards_sheet.dart';
 import 'remote_files_sheet.dart';
 import 'terminal_clipboard.dart';
+import 'session_palette.dart';
 import 'terminal_palettes.dart';
 import 'terminal_search.dart';
 import 'terminal_toolbar.dart';
@@ -791,6 +792,10 @@ class _TargetHeader extends StatelessWidget {
             request.displayName,
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
+          if (request.production) ...[
+            const SizedBox(width: 8),
+            const ProductionBadge(),
+          ],
           const SizedBox(width: 10),
           Flexible(
             child: Text(

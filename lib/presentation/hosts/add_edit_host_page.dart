@@ -8,6 +8,7 @@ import '../../data/ssh/key_generator.dart';
 import '../../data/ssh/port_forwarder.dart' show portForwardingSupported;
 import '../../domain/entities/host.dart';
 import '../../domain/entities/port_forward.dart';
+import '../terminal/session_palette.dart';
 import 'port_forward_dialog.dart';
 
 /// Create or edit a saved host. Secrets entered here are written to the secure
@@ -46,6 +47,9 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
 
   /// Run the shell in tmux so it survives disconnects.
   late bool _persistent;
+
+  /// Production server: red warning colour.
+  late bool _production;
   bool _obscure = true;
   bool _saving = false;
 
@@ -62,6 +66,7 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
     _jumpHostId = e?.jumpHostId;
     _forwards = [...?e?.portForwards];
     _persistent = e?.persistentSession ?? false;
+    _production = e?.production ?? false;
   }
 
   Future<void> _editForward([int? index]) async {
@@ -120,6 +125,7 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
             jumpHostId: _jumpHostId,
             portForwards: _forwards,
             persistentSession: _persistent,
+            production: _production,
           );
       // Best-effort end-to-end-encrypted upload; local save already succeeded.
       // Only owned hosts sync — shared-in hosts are read-only (copy to edit),
@@ -353,6 +359,20 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
               ),
               value: _persistent,
               onChanged: (v) => setState(() => _persistent = v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              secondary: Icon(
+                Icons.warning_amber_rounded,
+                color: _production ? kProductionRed : null,
+              ),
+              title: const Text('Production server'),
+              subtitle: const Text(
+                'Shown in red with a PROD label in the list, the tab and the '
+                'terminal, so you always know when a command counts.',
+              ),
+              value: _production,
+              onChanged: (v) => setState(() => _production = v),
             ),
             const SizedBox(height: 20),
             SegmentedButton<AuthMethod>(
