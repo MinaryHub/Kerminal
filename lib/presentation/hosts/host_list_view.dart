@@ -189,6 +189,7 @@ class _HostListViewState extends ConsumerState<HostListView> {
       portForwards: p.portForwards,
       persistentSession: p.persistentSession,
       production: p.production,
+      startupCommand: p.startupCommand,
       // Keep going through the same bastion, when this device has it (a
       // copy of a shared server may point at one only its owner has).
       jumpHostId: (ref.read(hostsProvider).asData?.value ?? const <Host>[])

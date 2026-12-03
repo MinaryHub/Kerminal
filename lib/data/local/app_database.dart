@@ -35,6 +35,9 @@ class Hosts extends Table {
   /// Marked as a production server (added in schema 5).
   BoolColumn get production => boolean().withDefault(const Constant(false))();
 
+  /// Command typed in after connecting (added in schema 6).
+  TextColumn get startupCommand => text().nullable()();
+
   @override
   Set<Column> get primaryKey => {id};
 }
@@ -45,7 +48,7 @@ class AppDatabase extends _$AppDatabase {
       : super(executor ?? openKerminalDatabase());
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   /// Without a strategy, drift's default `onUpgrade` throws — so the first time
   /// [schemaVersion] is raised, every existing install would fail to open its
@@ -62,6 +65,7 @@ class AppDatabase extends _$AppDatabase {
           if (from < 3) await m.addColumn(hosts, hosts.portForwards);
           if (from < 4) await m.addColumn(hosts, hosts.persistentSession);
           if (from < 5) await m.addColumn(hosts, hosts.production);
+          if (from < 6) await m.addColumn(hosts, hosts.startupCommand);
         },
       );
 }

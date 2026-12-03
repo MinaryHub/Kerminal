@@ -24,6 +24,7 @@ class HostPayload {
     this.portForwards = const [],
     this.persistentSession = false,
     this.production = false,
+    this.startupCommand = '',
   });
 
   final String label;
@@ -47,6 +48,8 @@ class HostPayload {
 
   final bool production;
 
+  final String startupCommand;
+
   Map<String, dynamic> toJson() => {
     'label': label,
     'hostname': hostname,
@@ -63,6 +66,7 @@ class HostPayload {
       'portForwards': PortForward.listToJson(portForwards),
     if (persistentSession) 'persistentSession': true,
     if (production) 'production': true,
+    if (startupCommand.trim().isNotEmpty) 'startupCommand': startupCommand,
   };
 
   factory HostPayload.fromJson(Map<String, dynamic> j) => HostPayload(
@@ -81,6 +85,7 @@ class HostPayload {
     portForwards: PortForward.listFromJson(j['portForwards']),
     persistentSession: j['persistentSession'] == true,
     production: j['production'] == true,
+    startupCommand: j['startupCommand'] as String? ?? '',
   );
 }
 

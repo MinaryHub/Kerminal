@@ -63,6 +63,18 @@ Future<String> _run(Terminal terminal, String command, String marker) async {
   return out.toString();
 }
 
+/// Waits until [text] is on screen.
+Future<void> _waitFor(Terminal terminal, String text) async {
+  final end = DateTime.now().add(const Duration(seconds: 15));
+  while (DateTime.now().isBefore(end)) {
+    final screen =
+        terminal.buffer.lines.toList().map((l) => l.getText()).join('\n');
+    if (screen.contains(text)) return;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+  }
+  throw TimeoutException('"$text" never appeared');
+}
+
 void main() {
   test('connects to the target through the bastion', () async {
     final terminal = Terminal();
@@ -338,6 +350,84 @@ void main() {
         contains('J-kept'),
       );
       session.close();
+    }, skip: !_enabled);
+  });
+
+  group('startup command', () {
+    final name = 'kst-$pid-${DateTime.now().millisecondsSinceEpoch % 100000}';
+    final log = '/tmp/$name.log';
+
+    Future<void> onTarget(String command) async {
+      final client = SSHClient(
+        await SSHSocket.connect('127.0.0.1', _targetPort),
+        username: _user,
+        onPasswordRequest: () => _password,
+      );
+      await client.run(command);
+      client.close();
+    }
+
+    tearDownAll(() async {
+      if (!_enabled) return;
+      await onTarget('tmux kill-session -t =$name; '
+          'tmux kill-session -t =$name-2; rm -f $log');
+    });
+
+    SshConnectionRequest request() => SshConnectionRequest(
+          host: '127.0.0.1',
+          port: _targetPort,
+          username: _user,
+          authKind: SshAuthKind.password,
+          password: _password,
+          startupCommand: 'export KSTART=ok\necho run >> $log',
+        );
+
+    test('runs in a plain shell, every time it is a new shell', () async {
+      final terminal = Terminal();
+      final s = await SshSession.connect(
+        terminal: terminal,
+        request: request(),
+        verifyHostKey: _acceptAll,
+      );
+      // Typed in by Kerminal once the shell is up.
+      await _waitFor(terminal, 'echo run >>');
+      expect(
+        await _run(terminal, r'echo "V-$KSTART-V"', 'V-ok-V'),
+        contains('V-ok-V'),
+      );
+      s.close();
+      await onTarget('rm -f $log');
+    }, skip: !_enabled);
+
+    test('runs once per tmux session, not on reattach', () async {
+      // A session whose name only starts with ours must not count as ours.
+      await onTarget('tmux new-session -d -s $name-2');
+
+      for (var i = 0; i < 2; i++) {
+        final terminal = Terminal();
+        final s = await SshSession.connect(
+          terminal: terminal,
+          request: request().withTmuxSession(name),
+          verifyHostKey: _acceptAll,
+        );
+        if (i == 0) await _waitFor(terminal, 'echo run >>');
+        // The variable is set in the session either way: the first time by
+        // the startup command, the second because it is the same shell.
+        expect(
+          await _run(terminal, r'echo "T-$KSTART-T"', 'T-ok-T'),
+          contains('T-ok-T'),
+        );
+        s.close();
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      }
+      final client = SSHClient(
+        await SSHSocket.connect('127.0.0.1', _targetPort),
+        username: _user,
+        onPasswordRequest: () => _password,
+      );
+      final runs = String.fromCharCodes(await client.run('wc -l < $log'));
+      client.close();
+      expect(runs.trim(), '1');
     }, skip: !_enabled);
   });
 }

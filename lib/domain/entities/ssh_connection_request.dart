@@ -21,6 +21,7 @@ class SshConnectionRequest {
     this.persistentSession = false,
     this.tmuxSession,
     this.production = false,
+    this.startupCommand = '',
   });
 
   final String host;
@@ -61,6 +62,10 @@ class SshConnectionRequest {
   /// The host is marked as production (red warning colour).
   final bool production;
 
+  /// Typed into a fresh shell once connected; skipped when reattaching to a
+  /// tmux session that is already running.
+  final String startupCommand;
+
   /// The same request, attached to tmux session [name] (null: plain shell).
   SshConnectionRequest withTmuxSession(String? name) => SshConnectionRequest(
         host: host,
@@ -77,6 +82,7 @@ class SshConnectionRequest {
         persistentSession: persistentSession,
         tmuxSession: name,
         production: production,
+        startupCommand: startupCommand,
       );
 
   String get displayName => label?.isNotEmpty == true

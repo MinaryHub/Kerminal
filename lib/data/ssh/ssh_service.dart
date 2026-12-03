@@ -6,6 +6,7 @@ import 'package:xterm/xterm.dart';
 
 import '../../domain/entities/ssh_connection_request.dart';
 import 'sftp_service.dart';
+import 'startup_command.dart';
 import 'tmux.dart';
 
 /// Verifies a server's host key. Returns true to accept the connection.
@@ -83,12 +84,21 @@ class SshSession {
     );
 
     final SSHSession session;
+    String? startup;
     try {
       final pty = SSHPtyConfig(
         width: terminal.viewWidth,
         height: terminal.viewHeight,
       );
       final tmux = request.tmuxSession;
+      startup = startupKeystrokes(request.startupCommand);
+      // Reattaching to a shell that is already running: it had the startup
+      // command when it began, and typing it again would land in whatever
+      // is running there now (an editor, a log tail).
+      if (startup != null && tmux != null &&
+          await _tmuxSessionExists(client, tmux, timeout)) {
+        startup = null;
+      }
       // With tmux the shell lives on the server and this channel only shows
       // it: when the channel goes, the shell stays for the next attach.
       session = await (tmux == null
@@ -112,10 +122,14 @@ class SshSession {
     session.done.whenComplete(client.close).ignore();
 
     // SSH output -> terminal.
+    final firstOutput = Completer<void>();
     session.stdout
         .cast<List<int>>()
         .transform(const Utf8Decoder(allowMalformed: true))
-        .listen(terminal.write);
+        .listen((text) {
+      if (!firstOutput.isCompleted) firstOutput.complete();
+      terminal.write(text);
+    });
     session.stderr
         .cast<List<int>>()
         .transform(const Utf8Decoder(allowMalformed: true))
@@ -125,7 +139,48 @@ class SshSession {
     terminal.onOutput = (data) => session.write(utf8.encode(data));
     terminal.onResize = (w, h, pw, ph) => session.resizeTerminal(w, h, pw, ph);
 
+    if (startup != null) {
+      _typeWhenReady(session, startup, firstOutput.future).ignore();
+    }
+
     return SshSession._(client, session);
+  }
+
+  /// Types [keys] once the shell has started talking (its prompt), or after
+  /// a short wait for one that prints nothing. Typed earlier, some shells
+  /// drop it while they load their start-up files.
+  static Future<void> _typeWhenReady(
+    SSHSession session,
+    String keys,
+    Future<void> firstOutput,
+  ) async {
+    await firstOutput.timeout(
+      const Duration(seconds: 3),
+      onTimeout: () {},
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    try {
+      session.write(utf8.encode(keys));
+    } catch (_) {
+      // The channel closed in the meantime: nothing to type into.
+    }
+  }
+
+  /// Whether tmux session [name] is already running on the server. Any
+  /// failure counts as "no", which at worst runs the startup command again.
+  static Future<bool> _tmuxSessionExists(
+    SSHClient client,
+    String name,
+    Duration timeout,
+  ) async {
+    try {
+      final out = await client
+          .run(tmuxHasSessionCommand(name), stderr: false)
+          .timeout(timeout);
+      return utf8.decode(out, allowMalformed: true).contains(tmuxExistsMarker);
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Dials [request] and logs in, returning the authenticated client.
