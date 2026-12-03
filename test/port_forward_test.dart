@@ -147,12 +147,18 @@ void main() {
         authMethod: AuthMethod.password,
         password: 'pw',
         portForwards: const [f],
+        persistentSession: true,
+        production: true,
       );
       final backup = await service.exportEncrypted('pass');
       final repo2 = _MemRepo();
       await HostService(repo2, SecureVault(_MemStore()))
           .importEncrypted(backup, 'pass');
-      expect(repo2.hosts.values.single.portForwards, [f]);
+      final restored = repo2.hosts.values.single;
+      expect(restored.portForwards, [f]);
+      // The per-host switches come back too.
+      expect(restored.persistentSession, isTrue);
+      expect(restored.production, isTrue);
     });
   });
 

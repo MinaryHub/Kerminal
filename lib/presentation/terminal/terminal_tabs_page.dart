@@ -324,7 +324,7 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
           TerminalSessionView(
             key: ValueKey(sessions[i].id),
             session: sessions[i],
-            accent: sessionAccent(i),
+            accent: sessionAccentFor(sessions[i].request, i),
             active: i == index,
             onWorkspaceKey: _onWorkspaceKey,
           ),
@@ -372,7 +372,7 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
     final session = sessions[i];
     final tab = _Tab(
       session: session,
-      accent: sessionAccent(i),
+      accent: sessionAccentFor(session.request, i),
       selected: i == index,
       compact: compact,
       onTap: () => _select(i),
@@ -441,7 +441,7 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
               for (var i = 0; i < sessions.length; i++)
                 _SessionTile(
                   session: sessions[i],
-                  accent: sessionAccent(i),
+                  accent: sessionAccentFor(sessions[i].request, i),
                   selected: i == index,
                   onTap: () => Navigator.pop(sheetContext, i),
                   onClose: () {
@@ -674,6 +674,10 @@ class _Tab extends StatelessWidget {
                         _StatusDot(status: session.controller.status),
                   ),
                   const SizedBox(width: 6),
+                  if (session.request.production) ...[
+                    const ProductionBadge(),
+                    const SizedBox(width: 6),
+                  ],
                   // Long host labels must not push the neighbouring tabs off
                   // the strip on a phone.
                   ConstrainedBox(

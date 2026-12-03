@@ -6,6 +6,7 @@ import 'package:kerminal/data/crypto/host_codec.dart';
 import 'package:kerminal/data/ssh/tmux.dart';
 import 'package:kerminal/domain/entities/host.dart';
 import 'package:kerminal/domain/entities/ssh_connection_request.dart';
+import 'package:kerminal/presentation/terminal/session_palette.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Nothing listens on port 1, so connecting fails at once without a network.
@@ -174,6 +175,40 @@ void main() {
       addTearDown(again.dispose);
       expect(again.read(settingsProvider).reopenTabs, isFalse);
     });
+  });
+
+  test('production is marked red and travels through sync', () {
+    const prod = HostPayload(
+      label: 'db',
+      hostname: 'db',
+      port: 22,
+      username: 'u',
+      authMethod: AuthMethod.password,
+      production: true,
+    );
+    expect(HostPayload.fromJson(prod.toJson()).production, isTrue);
+    const plain = HostPayload(
+      label: 'a',
+      hostname: 'a',
+      port: 22,
+      username: 'u',
+      authMethod: AuthMethod.password,
+    );
+    expect(plain.toJson().containsKey('production'), isFalse);
+
+    final req = _req();
+    expect(sessionAccentFor(req, 0), sessionAccent(0));
+    final prodReq = SshConnectionRequest(
+      host: 'db',
+      port: 22,
+      username: 'u',
+      authKind: SshAuthKind.password,
+      production: true,
+    );
+    expect(sessionAccentFor(prodReq, 3), kProductionRed);
+    // Kept when a tab gets its tmux session.
+    expect(prodReq.withTmuxSession('kerminal').production, isTrue);
+    expect(kSessionPalette, isNot(contains(kProductionRed)));
   });
 
   test('the option travels with the host through sync', () {

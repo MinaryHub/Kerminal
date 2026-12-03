@@ -36,6 +36,7 @@ class Host extends Equatable {
     this.jumpHostId,
     this.portForwards = const [],
     this.persistentSession = false,
+    this.production = false,
   });
 
   final String id;
@@ -63,6 +64,10 @@ class Host extends Equatable {
   /// connection drops and the next connect picks it up where it was.
   final bool persistentSession;
 
+  /// A production server: shown in red everywhere (list, tab, terminal) so
+  /// it is never mistaken for a test box.
+  final bool production;
+
   Host copyWith({
     String? id,
     String? label,
@@ -76,6 +81,7 @@ class Host extends Equatable {
     bool clearJumpHost = false,
     List<PortForward>? portForwards,
     bool? persistentSession,
+    bool? production,
   }) {
     return Host(
       id: id ?? this.id,
@@ -89,6 +95,7 @@ class Host extends Equatable {
       jumpHostId: clearJumpHost ? null : (jumpHostId ?? this.jumpHostId),
       portForwards: portForwards ?? this.portForwards,
       persistentSession: persistentSession ?? this.persistentSession,
+      production: production ?? this.production,
     );
   }
 
@@ -105,5 +112,6 @@ class Host extends Equatable {
         jumpHostId,
         portForwards,
         persistentSession,
+        production,
       ];
 }

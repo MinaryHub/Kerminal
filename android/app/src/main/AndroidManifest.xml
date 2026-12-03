@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Required for SSH connections and update checks in release builds. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- App lock: fingerprint / face unlock. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
     <!-- Keeps the process (and therefore open SSH sockets) alive while the user
          is in another app. Without it Android reclaims the process and every
          session dies. See SessionKeepAliveService. -->

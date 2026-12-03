@@ -7,10 +7,12 @@ import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../application/account_providers.dart';
+import '../../application/app_lock.dart';
 import '../../core/donation_config.dart';
 import '../../application/providers.dart';
 import '../../application/settings.dart';
 import '../../data/crypto/backup_crypto.dart';
+import '../../data/platform/device_auth.dart';
 import '../../application/support_links.dart';
 import '../../application/update_providers.dart';
 import '../../application/update_service.dart';
@@ -100,6 +102,7 @@ class SettingsPage extends ConsumerWidget {
             value: settings.reopenTabs,
             onChanged: controller.setReopenTabs,
           ),
+          const _SecuritySection(),
           const SizedBox(height: 28),
           Text('Version & updates',
               style: Theme.of(context).textTheme.titleMedium),
@@ -126,6 +129,81 @@ class SettingsPage extends ConsumerWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// App lock with the device's own lock. Hidden where the device cannot do it
+/// (Linux, the browser, Android 8 and older, no screen lock set up).
+class _SecuritySection extends ConsumerWidget {
+  const _SecuritySection();
+
+  static String _afterLabel(Duration d) => switch (d.inMinutes) {
+        0 => 'Immediately',
+        1 => 'After 1 minute',
+        final m => 'After $m minutes',
+      };
+
+  Future<void> _toggle(BuildContext context, WidgetRef ref, bool on) async {
+    final lock = ref.read(appLockProvider.notifier);
+    if (!on) {
+      await lock.disable();
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    final error = await lock.enable();
+    if (error != null) {
+      messenger.showSnackBar(SnackBar(content: Text(error)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final available =
+        ref.watch(appLockAvailableProvider).asData?.value ?? false;
+    final name = deviceAuthName();
+    if (!available || name == null) return const SizedBox.shrink();
+    final settings = ref.watch(settingsProvider);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 28),
+        Text('Security', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 4),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          secondary: const Icon(Icons.lock_outline),
+          title: const Text('App lock'),
+          subtitle: Text(
+            'Open Kerminal with your $name, so a borrowed or lost device '
+            'does not open your servers. Connections keep running while '
+            'locked.',
+          ),
+          value: settings.appLock,
+          onChanged: (on) => _toggle(context, ref, on),
+        ),
+        if (settings.appLock)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.timer_outlined),
+            title: const Text('Lock again'),
+            subtitle: const Text('After leaving the app'),
+            trailing: DropdownButton<Duration>(
+              value: AppSettings.lockAfterChoices.contains(settings.lockAfter)
+                  ? settings.lockAfter
+                  : AppSettings.defaultLockAfter,
+              items: [
+                for (final d in AppSettings.lockAfterChoices)
+                  DropdownMenuItem(value: d, child: Text(_afterLabel(d))),
+              ],
+              onChanged: (d) {
+                if (d != null) {
+                  ref.read(settingsProvider.notifier).setLockAfter(d);
+                }
+              },
+            ),
+          ),
+      ],
     );
   }
 }

@@ -10,7 +10,22 @@ class AppSettings {
     this.terminalPaletteId = 'default',
     this.sidebarWidth = defaultSidebarWidth,
     this.reopenTabs = true,
+    this.appLock = false,
+    this.lockAfter = defaultLockAfter,
   });
+
+  /// Ask for the device's fingerprint / face / PIN to open the app.
+  final bool appLock;
+
+  /// How long the app may be in the background before it locks again.
+  final Duration lockAfter;
+  static const defaultLockAfter = Duration(minutes: 1);
+  static const lockAfterChoices = [
+    Duration.zero,
+    Duration(minutes: 1),
+    Duration(minutes: 5),
+    Duration(minutes: 15),
+  ];
 
   /// Reopen the tabs of saved servers that were open when the app last
   /// closed (or was closed by the system in the background).
@@ -36,6 +51,8 @@ class AppSettings {
     String? terminalPaletteId,
     double? sidebarWidth,
     bool? reopenTabs,
+    bool? appLock,
+    Duration? lockAfter,
   }) =>
       AppSettings(
         themeMode: themeMode ?? this.themeMode,
@@ -43,6 +60,8 @@ class AppSettings {
         terminalPaletteId: terminalPaletteId ?? this.terminalPaletteId,
         sidebarWidth: sidebarWidth ?? this.sidebarWidth,
         reopenTabs: reopenTabs ?? this.reopenTabs,
+        appLock: appLock ?? this.appLock,
+        lockAfter: lockAfter ?? this.lockAfter,
       );
 }
 
@@ -59,6 +78,8 @@ class SettingsController extends Notifier<AppSettings> {
   static const _kPalette = 'settings.terminalPalette';
   static const _kSidebar = 'settings.sidebarWidth';
   static const _kReopenTabs = 'settings.reopenTabs';
+  static const _kAppLock = 'settings.appLock';
+  static const _kLockAfter = 'settings.lockAfterSeconds';
 
   SharedPreferences get _prefs => ref.read(sharedPreferencesProvider);
 
@@ -77,7 +98,25 @@ class SettingsController extends Notifier<AppSettings> {
       sidebarWidth: (_prefs.getDouble(_kSidebar) ?? AppSettings.defaultSidebarWidth)
           .clamp(AppSettings.minSidebarWidth, AppSettings.maxSidebarWidth),
       reopenTabs: _prefs.getBool(_kReopenTabs) ?? true,
+      appLock: _prefs.getBool(_kAppLock) ?? false,
+      lockAfter: Duration(
+        seconds: (_prefs.getInt(_kLockAfter) ??
+                AppSettings.defaultLockAfter.inSeconds)
+            .clamp(0, 24 * 3600),
+      ),
     );
+  }
+
+  /// Turn app lock on or off. Call through `AppLockController`, which checks
+  /// the user first.
+  Future<void> setAppLock(bool on) async {
+    await _prefs.setBool(_kAppLock, on);
+    state = state.copyWith(appLock: on);
+  }
+
+  Future<void> setLockAfter(Duration after) async {
+    await _prefs.setInt(_kLockAfter, after.inSeconds);
+    state = state.copyWith(lockAfter: after);
   }
 
   Future<void> setReopenTabs(bool on) async {
