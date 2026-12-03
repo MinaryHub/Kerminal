@@ -149,6 +149,7 @@ void main() {
         portForwards: const [f],
         persistentSession: true,
         production: true,
+        startupCommand: 'cd /srv/app',
       );
       final backup = await service.exportEncrypted('pass');
       final repo2 = _MemRepo();
@@ -159,6 +160,7 @@ void main() {
       // The per-host switches come back too.
       expect(restored.persistentSession, isTrue);
       expect(restored.production, isTrue);
+      expect(restored.startupCommand, 'cd /srv/app');
     });
   });
 

@@ -31,6 +31,7 @@ class DriftHostRepository implements HostRepository {
         portForwards: _decodeForwards(row.portForwards),
         persistentSession: row.persistentSession,
         production: row.production,
+        startupCommand: row.startupCommand ?? '',
       );
 
   static List<PortForward> _decodeForwards(String? text) {
@@ -59,6 +60,9 @@ class DriftHostRepository implements HostRepository {
         ),
         persistentSession: Value(host.persistentSession),
         production: Value(host.production),
+        startupCommand: Value(
+          host.startupCommand.trim().isEmpty ? null : host.startupCommand,
+        ),
       );
 
   @override

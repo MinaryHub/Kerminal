@@ -5,6 +5,22 @@ All notable changes to Kerminal are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [1.13.0]
+
+### Added
+- **접속 후 자동 실행 명령**: 서버 편집 → **Run after connecting** 에 적어 두면, 셸이 뜨자마자
+  대신 입력해 줍니다(예: `cd /srv/app && git status`, `sudo -i`, `source venv/bin/activate`).
+  - 여러 줄이면 한 줄씩 차례로 실행합니다.
+  - 직접 친 것처럼 터미널에 그대로 보여서 무엇이 실행됐는지 알 수 있고, bash·zsh·fish 어디서나 동작합니다.
+  - 셸 프롬프트가 뜬 뒤에 입력해서, 시작 스크립트를 읽는 중에 입력이 사라지지 않습니다.
+  - 끊겼다가 다시 접속하면 새 셸이므로 다시 실행합니다.
+  - **Keep session alive(tmux)** 와 함께 쓰면 새 tmux 세션을 만들 때만 실행하고, 이미 돌고 있는
+    세션에 다시 붙을 때는 실행하지 않습니다(돌고 있는 vim·로그 위에 명령이 입력되지 않도록).
+  - 서버 복사·암호화 백업·클라우드 동기화가 함께 옮깁니다.
+
+### Notes
+- 로컬 DB 스키마가 6으로 올라갑니다(열 하나 추가, 기존 데이터 유지).
+
 ## [1.12.0]
 
 ### Added

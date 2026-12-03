@@ -22,6 +22,34 @@ const _tmuxFallbacks = [
   '/usr/bin/tmux',
 ];
 
+/// Shell steps that put the tmux binary's path in `$t` (empty if none).
+final _findTmux = [
+  't=\$(command -v tmux 2>/dev/null)',
+  for (final path in _tmuxFallbacks)
+    '[ -n "\$t" ] || { [ -x $path ] && t=$path; }',
+];
+
+/// Printed by [tmuxHasSessionCommand] when the session already exists.
+const tmuxExistsMarker = 'KERMINAL_TMUX_EXISTS';
+
+/// A command that prints [tmuxExistsMarker] when tmux session [name] is
+/// already running on the server, and nothing otherwise (no tmux, or no such
+/// session). Lets a reattach skip what only a fresh shell should get.
+String tmuxHasSessionCommand(String name) {
+  if (!isValidTmuxName(name)) {
+    throw ArgumentError.value(name, 'name', 'invalid tmux session name');
+  }
+  final script = [
+    ..._findTmux,
+    // "=": the exact name. A bare name also matches by prefix, so
+    // "kerminal" would find "kerminal-2".
+    '[ -n "\$t" ] && "\$t" has-session -t =$name 2>/dev/null '
+        '&& echo $tmuxExistsMarker',
+    'true',
+  ].join('; ');
+  return "sh -c '$script'";
+}
+
 /// The command that attaches to tmux session [name], creating it if needed
 /// (`new-session -A`). Without tmux on the server it says so and starts the
 /// user's normal shell, so the tab still works.
@@ -33,9 +61,7 @@ String tmuxAttachCommand(String name) {
     throw ArgumentError.value(name, 'name', 'invalid tmux session name');
   }
   final script = [
-    't=\$(command -v tmux 2>/dev/null)',
-    for (final path in _tmuxFallbacks)
-      '[ -n "\$t" ] || { [ -x $path ] && t=$path; }',
+    ..._findTmux,
     // -u: UTF-8 even when the non-login environment has no LANG set.
     // mouse on (this session only) makes swipes and the wheel scroll tmux's
     // history instead of stepping through shell history.

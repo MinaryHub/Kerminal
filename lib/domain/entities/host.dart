@@ -37,6 +37,7 @@ class Host extends Equatable {
     this.portForwards = const [],
     this.persistentSession = false,
     this.production = false,
+    this.startupCommand = '',
   });
 
   final String id;
@@ -68,6 +69,10 @@ class Host extends Equatable {
   /// it is never mistaken for a test box.
   final bool production;
 
+  /// Typed into the shell once connected (e.g. `cd /srv/app`). Empty: none.
+  /// Several lines run one after another.
+  final String startupCommand;
+
   Host copyWith({
     String? id,
     String? label,
@@ -82,6 +87,7 @@ class Host extends Equatable {
     List<PortForward>? portForwards,
     bool? persistentSession,
     bool? production,
+    String? startupCommand,
   }) {
     return Host(
       id: id ?? this.id,
@@ -96,6 +102,7 @@ class Host extends Equatable {
       portForwards: portForwards ?? this.portForwards,
       persistentSession: persistentSession ?? this.persistentSession,
       production: production ?? this.production,
+      startupCommand: startupCommand ?? this.startupCommand,
     );
   }
 
@@ -113,5 +120,6 @@ class Host extends Equatable {
         portForwards,
         persistentSession,
         production,
+        startupCommand,
       ];
 }

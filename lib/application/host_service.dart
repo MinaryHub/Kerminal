@@ -48,6 +48,8 @@ class HostService {
     bool? persistentSession,
     // Null keeps what the host already has (off for a new host).
     bool? production,
+    // Null keeps what the host already has (none for a new host).
+    String? startupCommand,
   }) async {
     final id = existing?.id ?? _uuid.v4();
     if (jumpHostId != null && jumpHostId.isEmpty) jumpHostId = null;
@@ -107,6 +109,7 @@ class HostService {
       persistentSession:
           persistentSession ?? existing?.persistentSession ?? false,
       production: production ?? existing?.production ?? false,
+      startupCommand: startupCommand ?? existing?.startupCommand ?? '',
     );
     await _repo.upsertHost(host);
     return host;
@@ -190,6 +193,7 @@ class HostService {
         forwards: host.portForwards,
         persistentSession: host.persistentSession,
         production: host.production,
+        startupCommand: host.startupCommand,
       );
     }
     return SshConnectionRequest(
@@ -204,6 +208,7 @@ class HostService {
       forwards: host.portForwards,
       persistentSession: host.persistentSession,
       production: host.production,
+      startupCommand: host.startupCommand,
     );
   }
 
@@ -247,6 +252,7 @@ class HostService {
       portForwards: host.portForwards,
       persistentSession: host.persistentSession,
       production: host.production,
+      startupCommand: host.startupCommand,
     );
   }
 
@@ -281,6 +287,7 @@ class HostService {
         portForwards: p.portForwards,
         persistentSession: p.persistentSession,
         production: p.production,
+        startupCommand: p.startupCommand,
       ),
     );
   }
@@ -315,6 +322,8 @@ class HostService {
           'portForwards': PortForward.listToJson(h.portForwards),
         if (h.persistentSession) 'persistentSession': true,
         if (h.production) 'production': true,
+        if (h.startupCommand.trim().isNotEmpty)
+          'startupCommand': h.startupCommand,
       };
       if (cid != null) {
         if (h.authMethod == AuthMethod.password) {
@@ -360,6 +369,7 @@ class HostService {
         portForwards: PortForward.listFromJson(h['portForwards']),
         persistentSession: h['persistentSession'] == true,
         production: h['production'] == true,
+        startupCommand: h['startupCommand'] as String? ?? '',
       );
       final oldId = h['id'] as String?;
       if (oldId != null) created[oldId] = saved;

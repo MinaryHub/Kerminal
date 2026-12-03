@@ -50,6 +50,9 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
 
   /// Production server: red warning colour.
   late bool _production;
+
+  /// Typed into the shell after connecting.
+  late final TextEditingController _startup;
   bool _obscure = true;
   bool _saving = false;
 
@@ -67,6 +70,7 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
     _forwards = [...?e?.portForwards];
     _persistent = e?.persistentSession ?? false;
     _production = e?.production ?? false;
+    _startup = TextEditingController(text: e?.startupCommand ?? '');
   }
 
   Future<void> _editForward([int? index]) async {
@@ -100,6 +104,7 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
       _password,
       _privateKey,
       _passphrase,
+      _startup,
     ]) {
       c.dispose();
     }
@@ -126,6 +131,7 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
             portForwards: _forwards,
             persistentSession: _persistent,
             production: _production,
+            startupCommand: _startup.text.trim(),
           );
       // Best-effort end-to-end-encrypted upload; local save already succeeded.
       // Only owned hosts sync — shared-in hosts are read-only (copy to edit),
@@ -346,6 +352,24 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
               onEdit: _editForward,
               onRemove: (i) =>
                   setState(() => _forwards = [..._forwards]..removeAt(i)),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _startup,
+              minLines: 1,
+              maxLines: 4,
+              autocorrect: false,
+              enableSuggestions: false,
+              keyboardType: TextInputType.multiline,
+              style: const TextStyle(fontFamily: 'monospace'),
+              decoration: const InputDecoration(
+                labelText: 'Run after connecting (optional)',
+                hintText: 'cd /srv/app && git status',
+                helperText: 'Typed into the shell once it starts. With '
+                    '"Keep session alive" it runs only in a new session.',
+                helperMaxLines: 2,
+                prefixIcon: Icon(Icons.play_arrow_outlined),
+              ),
             ),
             const SizedBox(height: 4),
             SwitchListTile(
