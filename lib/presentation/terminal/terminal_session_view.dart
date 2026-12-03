@@ -1,4 +1,5 @@
-import 'dart:ui' show PointerDeviceKind;
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, kPrecisePointerPanSlop, kPrimaryMouseButton;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -194,6 +195,28 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
         _selection.selection != null) {
       copySelection(_controller.terminal, _selection);
       return KeyEventResult.handled;
+    }
+    // The copy shortcuts (Ctrl+Shift+C, Ctrl+Insert, ⌘C) went to xterm's own
+    // copy, which leaves the text selected until something else clears it.
+    // Copy here instead, like Ctrl+C and the menu: copied means done.
+    if (event is KeyDownEvent && _selection.selection != null) {
+      final k = HardwareKeyboard.instance;
+      final key = event.logicalKey;
+      final copy = _appleKeys
+          ? key == LogicalKeyboardKey.keyC &&
+              k.isMetaPressed &&
+              !k.isControlPressed &&
+              !k.isShiftPressed &&
+              !k.isAltPressed
+          : k.isControlPressed &&
+              !k.isAltPressed &&
+              !k.isMetaPressed &&
+              ((key == LogicalKeyboardKey.keyC && k.isShiftPressed) ||
+                  (key == LogicalKeyboardKey.insert && !k.isShiftPressed));
+      if (copy) {
+        copySelection(_controller.terminal, _selection);
+        return KeyEventResult.handled;
+      }
     }
     // Find in scrollback: ⌘F on Apple, Ctrl+Shift+F elsewhere (plain Ctrl+F
     // is the shell's cursor-forward).
@@ -637,23 +660,26 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
               fontSize: fontSize,
               onChanged: (size) =>
                   ref.read(settingsProvider.notifier).setFontSize(size),
-              child: TerminalView(
-                _controller.terminal,
-                key: _viewKey,
-                controller: _selection,
-                scrollController: _scroll,
-                focusNode: _focusNode,
-                // Desktop: right-click for Copy / Paste / Select all. Touch
-                // copies through the toolbar's Copy key instead.
-                onSecondaryTapDown: _useHardwareKeyboard
-                    ? (details, _) => _showTerminalMenu(details.globalPosition)
-                    : null,
-                autofocus: true,
-                hardwareKeyboardOnly: _useHardwareKeyboard,
-                theme: palette.viewTheme,
-                textStyle: TerminalStyle(fontSize: fontSize),
-                shortcuts: _terminalShortcuts,
-                onKeyEvent: _onKeyEvent,
+              child: _ClickClearsSelection(
+                selection: _selection,
+                child: TerminalView(
+                  _controller.terminal,
+                  key: _viewKey,
+                  controller: _selection,
+                  scrollController: _scroll,
+                  focusNode: _focusNode,
+                  // Desktop: right-click for Copy / Paste / Select all. Touch
+                  // copies through the toolbar's Copy key instead.
+                  onSecondaryTapDown: _useHardwareKeyboard
+                      ? (details, _) => _showTerminalMenu(details.globalPosition)
+                      : null,
+                  autofocus: true,
+                  hardwareKeyboardOnly: _useHardwareKeyboard,
+                  theme: palette.viewTheme,
+                  textStyle: TerminalStyle(fontSize: fontSize),
+                  shortcuts: _terminalShortcuts,
+                  onKeyEvent: _onKeyEvent,
+                ),
               ),
             ),
           ),
@@ -871,6 +897,64 @@ class _ReconnectBanner extends StatelessWidget {
       ],
     );
   }
+}
+
+/// A left click in the terminal drops the current selection, as in other
+/// terminals.
+///
+/// xterm clears it only when its tap gesture wins, and a click whose pointer
+/// wobbles a couple of pixels is read as a drag instead: it replaced the
+/// selection with a one-character block that then stayed until the next
+/// keystroke. So the selection is cleared on the press itself, and a "drag"
+/// too short to be meant as one is dropped when the button comes up.
+///
+/// Mouse only: a finger drag scrolls, and scrolling must keep the selection.
+/// The right button is left alone so the context menu can still copy.
+class _ClickClearsSelection extends StatefulWidget {
+  const _ClickClearsSelection({required this.selection, required this.child});
+
+  final TerminalController selection;
+  final Widget child;
+
+  /// A drag shorter than this is a click that moved, not a selection.
+  static const clickTolerance = 6.0;
+
+  @override
+  State<_ClickClearsSelection> createState() => _ClickClearsSelectionState();
+}
+
+class _ClickClearsSelectionState extends State<_ClickClearsSelection> {
+  Offset? _down;
+
+  void _onDown(PointerDownEvent e) {
+    if (e.kind != PointerDeviceKind.mouse || e.buttons != kPrimaryMouseButton) {
+      _down = null;
+      return;
+    }
+    _down = e.position;
+    if (widget.selection.selection != null) widget.selection.clearSelection();
+  }
+
+  void _onUp(PointerUpEvent e) {
+    final down = _down;
+    _down = null;
+    if (down == null) return;
+    final moved = (e.position - down).distance;
+    // Below the pan slop nothing was dragged (a double-click's word stays).
+    if (moved >= kPrecisePointerPanSlop &&
+        moved < _ClickClearsSelection.clickTolerance &&
+        widget.selection.selection != null) {
+      widget.selection.clearSelection();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+        onPointerDown: _onDown,
+        onPointerUp: _onUp,
+        onPointerCancel: (_) => _down = null,
+        child: widget.child,
+      );
 }
 
 /// Two-finger pinch on the terminal changes the text size.
