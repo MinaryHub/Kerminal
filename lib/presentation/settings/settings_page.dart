@@ -87,6 +87,19 @@ class SettingsPage extends ConsumerWidget {
             fontSize: settings.fontSize,
             onSelected: controller.setTerminalPalette,
           ),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            secondary: const Icon(Icons.tab_outlined),
+            title: const Text('Reopen tabs on launch'),
+            subtitle: const Text(
+              'Saved servers that were open when Kerminal closed connect '
+              'again. With "Keep session alive" on, you land back in the '
+              'same shell.',
+            ),
+            value: settings.reopenTabs,
+            onChanged: controller.setReopenTabs,
+          ),
           const SizedBox(height: 28),
           Text('Version & updates',
               style: Theme.of(context).textTheme.titleMedium),

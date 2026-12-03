@@ -28,6 +28,10 @@ class Hosts extends Table {
   /// Port forwards as a JSON list (added in schema 3).
   TextColumn get portForwards => text().nullable()();
 
+  /// Keep the shell alive in tmux on the server (added in schema 4).
+  BoolColumn get persistentSession =>
+      boolean().withDefault(const Constant(false))();
+
   @override
   Set<Column> get primaryKey => {id};
 }
@@ -38,7 +42,7 @@ class AppDatabase extends _$AppDatabase {
       : super(executor ?? openKerminalDatabase());
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   /// Without a strategy, drift's default `onUpgrade` throws — so the first time
   /// [schemaVersion] is raised, every existing install would fail to open its
@@ -53,6 +57,7 @@ class AppDatabase extends _$AppDatabase {
         onUpgrade: (m, from, to) async {
           if (from < 2) await m.addColumn(hosts, hosts.jumpHostId);
           if (from < 3) await m.addColumn(hosts, hosts.portForwards);
+          if (from < 4) await m.addColumn(hosts, hosts.persistentSession);
         },
       );
 }

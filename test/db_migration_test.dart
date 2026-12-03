@@ -5,7 +5,7 @@ import 'package:kerminal/data/repositories/drift_host_repository.dart';
 import 'package:kerminal/domain/entities/port_forward.dart';
 
 void main() {
-  test('a version 1 database upgrades to 3 and keeps its hosts', () async {
+  test('a version 1 database upgrades to 4 and keeps its hosts', () async {
     // The schema exactly as version 1 created it, with one saved host.
     final executor = NativeDatabase.memory(
       setup: (db) {
@@ -32,19 +32,25 @@ void main() {
     expect(before.jumpHostId, isNull);
 
     expect(before.portForwards, isEmpty);
+    expect(before.persistentSession, isFalse);
 
     const fwd = PortForward(localPort: 15432, remotePort: 5432);
     await repo.upsertHost(
-      before.copyWith(jumpHostId: 'bastion', portForwards: [fwd]),
+      before.copyWith(
+        jumpHostId: 'bastion',
+        portForwards: [fwd],
+        persistentSession: true,
+      ),
     );
     final after = (await repo.getHost('h1'))!;
     expect(after.jumpHostId, 'bastion');
     expect(after.portForwards, [fwd]);
+    expect(after.persistentSession, isTrue);
 
     final version = await db
         .customSelect('PRAGMA user_version')
         .map((r) => r.read<int>('user_version'))
         .getSingle();
-    expect(version, 3);
+    expect(version, 4);
   });
 }

@@ -185,9 +185,10 @@ class _HostListViewState extends ConsumerState<HostListView> {
       password: p.password,
       privateKeyPem: p.privateKeyPem,
       passphrase: p.passphrase,
+      portForwards: p.portForwards,
+      persistentSession: p.persistentSession,
       // Keep going through the same bastion, when this device has it (a
       // copy of a shared server may point at one only its owner has).
-      portForwards: p.portForwards,
       jumpHostId: (ref.read(hostsProvider).asData?.value ?? const <Host>[])
               .any((h) => h.id == p.jumpHostId)
           ? p.jumpHostId
@@ -584,7 +585,7 @@ class _HostTile extends ConsumerWidget {
         ? '${host.hostname}:${host.port}'
         : '${host.username}@${host.hostname}:${host.port}';
     final jumpId = host.jumpHostId;
-    final String subtitle;
+    String subtitle;
     if (jumpId == null) {
       subtitle = address;
     } else {
@@ -592,6 +593,7 @@ class _HostTile extends ConsumerWidget {
       final jump = hosts.where((h) => h.id == jumpId).firstOrNull;
       subtitle = '$address  ·  via ${jump?.label ?? 'missing jump host'}';
     }
+    if (host.persistentSession) subtitle += '  ·  tmux';
 
     final tile = ListTile(
       // Tapping the row connects. It used to require a double-tap to avoid

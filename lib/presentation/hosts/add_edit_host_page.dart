@@ -43,6 +43,9 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
 
   /// Port forwards opened whenever this server is connected.
   late List<PortForward> _forwards;
+
+  /// Run the shell in tmux so it survives disconnects.
+  late bool _persistent;
   bool _obscure = true;
   bool _saving = false;
 
@@ -58,6 +61,7 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
     _authMethod = e?.authMethod ?? AuthMethod.password;
     _jumpHostId = e?.jumpHostId;
     _forwards = [...?e?.portForwards];
+    _persistent = e?.persistentSession ?? false;
   }
 
   Future<void> _editForward([int? index]) async {
@@ -115,6 +119,7 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
             passphrase: _passphrase.text,
             jumpHostId: _jumpHostId,
             portForwards: _forwards,
+            persistentSession: _persistent,
           );
       // Best-effort end-to-end-encrypted upload; local save already succeeded.
       // Only owned hosts sync — shared-in hosts are read-only (copy to edit),
@@ -335,6 +340,19 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
               onEdit: _editForward,
               onRemove: (i) =>
                   setState(() => _forwards = [..._forwards]..removeAt(i)),
+            ),
+            const SizedBox(height: 4),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              secondary: const Icon(Icons.all_inclusive),
+              title: const Text('Keep session alive (tmux)'),
+              subtitle: const Text(
+                'Your shell keeps running on the server when the connection '
+                'drops or the tab closes; connecting again picks up where '
+                'you left off. Needs tmux on the server.',
+              ),
+              value: _persistent,
+              onChanged: (v) => setState(() => _persistent = v),
             ),
             const SizedBox(height: 20),
             SegmentedButton<AuthMethod>(

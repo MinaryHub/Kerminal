@@ -546,7 +546,13 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
         context: context,
         builder: (context) => AlertDialog(
           title: Text('Close ${session.request.displayName}?'),
-          content: const Text('This ends the connection.'),
+          content: Text(
+            session.request.tmuxSession == null
+                ? 'This ends the connection.'
+                : 'The shell keeps running in tmux on the server '
+                    '(session "${session.request.tmuxSession}"). Connecting '
+                    'again picks it up; type exit in it to end it for good.',
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),

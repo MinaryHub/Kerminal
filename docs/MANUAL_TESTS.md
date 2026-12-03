@@ -187,6 +187,29 @@ OTP를 요구하는 서버가 필요합니다. 없으면 이 항목은 건너뛰
 
 ---
 
+## M. 끊겨도 이어지는 세션(tmux)·탭 복원 (1.11.0)
+
+준비: 서버에 tmux 설치(`sudo apt install tmux` / `brew install tmux`).
+
+1. 서버 편집 → **Keep session alive (tmux)** 켜고 저장 → 목록에 `· tmux` 표시
+2. 접속 → 상단에 `tmux kerminal` → `top` 실행
+3. 비행기 모드 10초 → 해제(자동 재접속) → `top`이 그대로 돌고 있는지
+4. 탭 닫기 → 확인창에 tmux 안내 → 다시 접속 → `top` 화면으로 돌아오는지
+5. 같은 서버 탭 하나 더 → `tmux kerminal-2`, 첫 탭과 다른 화면인지
+6. 화면 스와이프/휠 → tmux 기록이 스크롤되는지(셸 히스토리가 넘어가면 실패)
+7. 한글 출력(`echo 안녕`) 깨지지 않는지
+8. 다른 기기에서 같은 서버 접속 → 같은 `kerminal` 화면이 보이는지
+9. tmux 없는 서버에서 켜고 접속 → "tmux is not installed…" 한 줄 후 일반 셸
+10. 세션 안에서 `exit` → 탭이 닫히고, 다시 접속하면 새 셸
+11. 탭 2~3개 연 채로 앱 강제 종료 → 다시 실행 → 탭들이 다시 열리고 tmux 서버는 같은 화면으로
+12. 설정 → **Reopen tabs on launch** 끄고 11번 반복 → 탭이 열리지 않는지
+13. 빠른 접속(번개 버튼) 탭은 재실행 시 복원되지 않는지
+
+> `KERMINAL_SSH_IT=1 flutter test test/ssh_jump_integration_test.dart` 에 실제 tmux 재접속 검증이
+> 포함되어 있습니다(서버에 tmux 필요).
+
+---
+
 ## 결과 정리
 
 통과/실패만 알려주셔도 됩니다. 실패한 항목은 위의 "실패 시 알려줄 것"을 함께 주시면

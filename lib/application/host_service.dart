@@ -44,6 +44,8 @@ class HostService {
     String? jumpHostId,
     // Null keeps what the host already has (or none for a new host).
     List<PortForward>? portForwards,
+    // Null keeps what the host already has (off for a new host).
+    bool? persistentSession,
   }) async {
     final id = existing?.id ?? _uuid.v4();
     if (jumpHostId != null && jumpHostId.isEmpty) jumpHostId = null;
@@ -100,10 +102,14 @@ class HostService {
       credentialId: credentialId,
       jumpHostId: jumpHostId,
       portForwards: portForwards ?? existing?.portForwards ?? const [],
+      persistentSession:
+          persistentSession ?? existing?.persistentSession ?? false,
     );
     await _repo.upsertHost(host);
     return host;
   }
+
+  Future<Host?> getHost(String id) => _repo.getHost(id);
 
   /// Replaces a host's port forwards (from the terminal, while connected).
   /// Returns the updated host, or null when it no longer exists.
@@ -179,6 +185,7 @@ class HostService {
         jump: jump,
         hostId: host.id,
         forwards: host.portForwards,
+        persistentSession: host.persistentSession,
       );
     }
     return SshConnectionRequest(
@@ -191,6 +198,7 @@ class HostService {
       jump: jump,
       hostId: host.id,
       forwards: host.portForwards,
+      persistentSession: host.persistentSession,
     );
   }
 
@@ -232,6 +240,7 @@ class HostService {
       passphrase: passphrase,
       jumpHostId: host.jumpHostId,
       portForwards: host.portForwards,
+      persistentSession: host.persistentSession,
     );
   }
 
@@ -264,6 +273,7 @@ class HostService {
         credentialId: id,
         jumpHostId: p.jumpHostId,
         portForwards: p.portForwards,
+        persistentSession: p.persistentSession,
       ),
     );
   }
@@ -296,6 +306,7 @@ class HostService {
         'authMethod': h.authMethod.name,
         if (h.portForwards.isNotEmpty)
           'portForwards': PortForward.listToJson(h.portForwards),
+        if (h.persistentSession) 'persistentSession': true,
       };
       if (cid != null) {
         if (h.authMethod == AuthMethod.password) {
@@ -339,6 +350,7 @@ class HostService {
         privateKeyPem: h['privateKey'] as String?,
         passphrase: h['passphrase'] as String?,
         portForwards: PortForward.listFromJson(h['portForwards']),
+        persistentSession: h['persistentSession'] == true,
       );
       final oldId = h['id'] as String?;
       if (oldId != null) created[oldId] = saved;

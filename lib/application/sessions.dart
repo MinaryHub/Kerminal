@@ -1,10 +1,39 @@
+import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../data/platform/session_keep_alive.dart';
 import '../data/ssh/ssh_service.dart';
+import '../data/ssh/tmux.dart';
 import '../domain/entities/ssh_connection_request.dart';
+import 'settings.dart';
 import 'ssh_terminal_controller.dart';
+
+/// A tab remembered across app restarts: which saved host, and the tmux
+/// session it was attached to (so reopening it lands in the same shell).
+class SavedTab {
+  const SavedTab({required this.hostId, this.tmuxSession});
+
+  final String hostId;
+  final String? tmuxSession;
+
+  Map<String, dynamic> toJson() => {
+        'hostId': hostId,
+        if (tmuxSession != null) 'tmux': tmuxSession,
+      };
+
+  static SavedTab? tryFromJson(Object? json) {
+    if (json is! Map) return null;
+    final id = json['hostId'];
+    if (id is! String || id.isEmpty) return null;
+    final tmux = json['tmux'];
+    return SavedTab(
+      hostId: id,
+      tmuxSession: tmux is String && isValidTmuxName(tmux) ? tmux : null,
+    );
+  }
+}
 
 /// One open terminal tab: its connection request and live controller.
 class TerminalSession {
@@ -46,12 +75,86 @@ class SessionsController extends Notifier<List<TerminalSession>> {
     return const [];
   }
 
+  /// Where the open tabs are remembered for [savedTabs].
+  static const kOpenTabs = 'sessions.openTabs';
+
+  /// The tabs that were open when the app last ran, oldest first. Only tabs
+  /// of saved hosts are kept: a quick connect's password is never stored.
+  List<SavedTab> savedTabs() {
+    try {
+      final raw = ref.read(sharedPreferencesProvider).getString(kOpenTabs);
+      if (raw == null) return const [];
+      final list = jsonDecode(raw);
+      if (list is! List) return const [];
+      return [for (final e in list) ?SavedTab.tryFromJson(e)];
+    } catch (_) {
+      return const []; // Corrupt or unavailable: nothing to restore.
+    }
+  }
+
+  @override
+  set state(List<TerminalSession> value) {
+    super.state = value;
+    _saveTabs(value);
+  }
+
+  void _saveTabs(List<TerminalSession> sessions) {
+    final tabs = [
+      for (final s in sessions)
+        if (s.request.hostId != null)
+          SavedTab(
+            hostId: s.request.hostId!,
+            tmuxSession: s.request.tmuxSession,
+          ).toJson(),
+    ];
+    try {
+      ref
+          .read(sharedPreferencesProvider)
+          .setString(kOpenTabs, jsonEncode(tabs))
+          .ignore();
+    } catch (_) {
+      // No preferences (tests): tabs are simply not remembered.
+    }
+  }
+
+  /// Picks the tmux session for a new tab to [request]'s server: [preferred]
+  /// when given and free (reopening a tab), otherwise the lowest free name,
+  /// so the first tab is always `kerminal` and finds its shell again.
+  String _assignTmux(SshConnectionRequest request, String? preferred) {
+    String server(SshConnectionRequest r) =>
+        '${r.username}@${r.host.toLowerCase()}:${r.port}';
+    final key = server(request);
+    final taken = {
+      for (final s in state)
+        if (s.request.tmuxSession != null && server(s.request) == key)
+          s.request.tmuxSession!,
+    };
+    if (preferred != null &&
+        isValidTmuxName(preferred) &&
+        !taken.contains(preferred)) {
+      return preferred;
+    }
+    for (var slot = 1;; slot++) {
+      final name = tmuxSessionName(slot);
+      if (!taken.contains(name)) return name;
+    }
+  }
+
   /// Opens a new session and starts connecting. Returns its id.
+  ///
+  /// A host that keeps its session alive gets its own tmux session; pass
+  /// [tmuxSession] to reattach a particular one (restoring a tab).
   String open(
     SshConnectionRequest request, {
     HostKeyVerifier? verifyHostKey,
     SshUserInfoResponder? respondToPrompts,
+    String? tmuxSession,
   }) {
+    // Always reassigned: a duplicated tab carries its original's name and
+    // must not attach to (and mirror) the same session.
+    request = request.withTmuxSession(
+      request.persistentSession ? _assignTmux(request, tmuxSession) : null,
+    );
     final id = _uuid.v4();
     final controller = SshTerminalController();
     _live.add(controller);

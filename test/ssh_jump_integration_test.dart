@@ -276,4 +276,68 @@ void main() {
       );
     }, skip: !_enabled);
   });
+
+  group('tmux (Keep session alive)', () {
+    // Unique per run so a leftover from an earlier run cannot pass the test.
+    final name = 'kit-$pid-${DateTime.now().millisecondsSinceEpoch % 100000}';
+
+    tearDownAll(() async {
+      if (!_enabled) return;
+      final client = SSHClient(
+        await SSHSocket.connect('127.0.0.1', _targetPort),
+        username: _user,
+        onPasswordRequest: () => _password,
+      );
+      await client.run('tmux kill-session -t $name');
+      client.close();
+    });
+
+    test('the shell outlives the connection and the next connect returns '
+        'to it', () async {
+      final request = _req(_targetPort).withTmuxSession(name);
+
+      final first = Terminal();
+      final s1 = await SshSession.connect(
+        terminal: first,
+        request: request,
+        verifyHostKey: _acceptAll,
+      );
+      expect(
+        await _run(first, "tmux display -p 'S=#S'", 'S=$name'),
+        contains('S=$name'),
+      );
+      await _run(first, 'export KMARK=kept; echo SET-OK', 'SET-OK');
+      // A dropped connection, as far as the server can tell.
+      s1.close();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+
+      final second = Terminal();
+      final s2 = await SshSession.connect(
+        terminal: second,
+        request: request,
+        verifyHostKey: _acceptAll,
+      );
+      // Same shell: the variable set before the drop is still there.
+      expect(
+        await _run(second, r'echo "M-$KMARK-$TERM"', 'M-kept-'),
+        contains('M-kept-'),
+      );
+      s2.close();
+    }, skip: !_enabled);
+
+    test('also works through a jump host', () async {
+      final terminal = Terminal();
+      final session = await SshSession.connect(
+        terminal: terminal,
+        request: _req(_targetPort, jump: _req(_bastionPort))
+            .withTmuxSession(name),
+        verifyHostKey: _acceptAll,
+      );
+      expect(
+        await _run(terminal, r'echo "J-$KMARK"', 'J-kept'),
+        contains('J-kept'),
+      );
+      session.close();
+    }, skip: !_enabled);
+  });
 }
