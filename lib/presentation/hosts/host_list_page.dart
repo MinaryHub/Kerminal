@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../application/update_providers.dart';
 import '../../data/ssh/ssh_config_reader.dart';
+import '../terminal/tab_restore.dart';
 import 'history_sheets.dart';
 import 'host_list_view.dart';
 import 'import_ssh_config_sheet.dart';
@@ -11,11 +12,29 @@ import 'import_ssh_config_sheet.dart';
 /// Home screen: the saved-host list (search, groups, one-click connect).
 /// Connecting opens a terminal session and switches to the terminal workspace,
 /// where this list is available as a collapsible left sidebar.
-class HostListPage extends ConsumerWidget {
+class HostListPage extends ConsumerStatefulWidget {
   const HostListPage({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<HostListPage> createState() => _HostListPageState();
+}
+
+class _HostListPageState extends ConsumerState<HostListPage> {
+  @override
+  void initState() {
+    super.initState();
+    // The app starts here, so this is where last run's tabs come back.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _restoreTabs());
+  }
+
+  Future<void> _restoreTabs() async {
+    final n = await restoreOpenTabs(ref);
+    if (n == 0 || !mounted) return;
+    GoRouter.of(context).goNamed('terminal');
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Servers'),

@@ -35,6 +35,7 @@ class Host extends Equatable {
     this.credentialId,
     this.jumpHostId,
     this.portForwards = const [],
+    this.persistentSession = false,
   });
 
   final String id;
@@ -58,6 +59,10 @@ class Host extends Equatable {
   /// Local port forwards opened whenever this host is connected.
   final List<PortForward> portForwards;
 
+  /// Runs the shell inside tmux on the server, so it keeps running when the
+  /// connection drops and the next connect picks it up where it was.
+  final bool persistentSession;
+
   Host copyWith({
     String? id,
     String? label,
@@ -70,6 +75,7 @@ class Host extends Equatable {
     String? jumpHostId,
     bool clearJumpHost = false,
     List<PortForward>? portForwards,
+    bool? persistentSession,
   }) {
     return Host(
       id: id ?? this.id,
@@ -82,6 +88,7 @@ class Host extends Equatable {
       credentialId: credentialId ?? this.credentialId,
       jumpHostId: clearJumpHost ? null : (jumpHostId ?? this.jumpHostId),
       portForwards: portForwards ?? this.portForwards,
+      persistentSession: persistentSession ?? this.persistentSession,
     );
   }
 
@@ -97,5 +104,6 @@ class Host extends Equatable {
         credentialId,
         jumpHostId,
         portForwards,
+        persistentSession,
       ];
 }

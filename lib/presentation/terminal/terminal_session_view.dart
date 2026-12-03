@@ -742,7 +742,11 @@ class _TargetHeader extends StatelessWidget {
     // Name the bastion too: a failure is often at the jump host, not the
     // server, and the header is where people look first.
     final jump = request.jump;
-    final target = jump == null ? address : '$address  via ${jump.displayName}';
+    final tmux = request.tmuxSession;
+    final target = [
+      jump == null ? address : '$address  via ${jump.displayName}',
+      if (tmux != null) 'tmux $tmux',
+    ].join('  ·  ');
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),

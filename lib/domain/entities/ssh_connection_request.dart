@@ -18,6 +18,8 @@ class SshConnectionRequest {
     this.jump,
     this.hostId,
     this.forwards = const [],
+    this.persistentSession = false,
+    this.tmuxSession,
   });
 
   final String host;
@@ -47,6 +49,30 @@ class SshConnectionRequest {
 
   /// Port forwards to open once connected.
   final List<PortForward> forwards;
+
+  /// The host wants its shell kept alive in tmux on the server.
+  final bool persistentSession;
+
+  /// The tmux session this tab attaches to, assigned when the tab opens (see
+  /// `tmux.dart`). Null runs a plain shell.
+  final String? tmuxSession;
+
+  /// The same request, attached to tmux session [name] (null: plain shell).
+  SshConnectionRequest withTmuxSession(String? name) => SshConnectionRequest(
+        host: host,
+        port: port,
+        username: username,
+        authKind: authKind,
+        password: password,
+        privateKeyPem: privateKeyPem,
+        passphrase: passphrase,
+        label: label,
+        jump: jump,
+        hostId: hostId,
+        forwards: forwards,
+        persistentSession: persistentSession,
+        tmuxSession: name,
+      );
 
   String get displayName => label?.isNotEmpty == true
       ? label!

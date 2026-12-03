@@ -6,6 +6,7 @@ import 'package:xterm/xterm.dart';
 
 import '../../domain/entities/ssh_connection_request.dart';
 import 'sftp_service.dart';
+import 'tmux.dart';
 
 /// Verifies a server's host key. Returns true to accept the connection.
 /// [fingerprint] is the OpenSSH `SHA256:...` fingerprint of the host key.
@@ -83,13 +84,16 @@ class SshSession {
 
     final SSHSession session;
     try {
-      session = await client
-          .shell(
-            pty: SSHPtyConfig(
-              width: terminal.viewWidth,
-              height: terminal.viewHeight,
-            ),
-          )
+      final pty = SSHPtyConfig(
+        width: terminal.viewWidth,
+        height: terminal.viewHeight,
+      );
+      final tmux = request.tmuxSession;
+      // With tmux the shell lives on the server and this channel only shows
+      // it: when the channel goes, the shell stays for the next attach.
+      session = await (tmux == null
+              ? client.shell(pty: pty)
+              : client.execute(tmuxAttachCommand(tmux), pty: pty))
           .timeout(
             timeout,
             onTimeout: () => throw TimeoutException(

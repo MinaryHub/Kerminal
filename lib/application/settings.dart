@@ -9,7 +9,12 @@ class AppSettings {
     this.fontSize = 14,
     this.terminalPaletteId = 'default',
     this.sidebarWidth = defaultSidebarWidth,
+    this.reopenTabs = true,
   });
+
+  /// Reopen the tabs of saved servers that were open when the app last
+  /// closed (or was closed by the system in the background).
+  final bool reopenTabs;
 
   /// Width of the host-list sidebar beside the terminal on wide screens.
   final double sidebarWidth;
@@ -30,12 +35,14 @@ class AppSettings {
     double? fontSize,
     String? terminalPaletteId,
     double? sidebarWidth,
+    bool? reopenTabs,
   }) =>
       AppSettings(
         themeMode: themeMode ?? this.themeMode,
         fontSize: fontSize ?? this.fontSize,
         terminalPaletteId: terminalPaletteId ?? this.terminalPaletteId,
         sidebarWidth: sidebarWidth ?? this.sidebarWidth,
+        reopenTabs: reopenTabs ?? this.reopenTabs,
       );
 }
 
@@ -51,6 +58,7 @@ class SettingsController extends Notifier<AppSettings> {
   static const _kFont = 'settings.fontSize';
   static const _kPalette = 'settings.terminalPalette';
   static const _kSidebar = 'settings.sidebarWidth';
+  static const _kReopenTabs = 'settings.reopenTabs';
 
   SharedPreferences get _prefs => ref.read(sharedPreferencesProvider);
 
@@ -68,7 +76,13 @@ class SettingsController extends Notifier<AppSettings> {
       terminalPaletteId: _prefs.getString(_kPalette) ?? 'default',
       sidebarWidth: (_prefs.getDouble(_kSidebar) ?? AppSettings.defaultSidebarWidth)
           .clamp(AppSettings.minSidebarWidth, AppSettings.maxSidebarWidth),
+      reopenTabs: _prefs.getBool(_kReopenTabs) ?? true,
     );
+  }
+
+  Future<void> setReopenTabs(bool on) async {
+    await _prefs.setBool(_kReopenTabs, on);
+    state = state.copyWith(reopenTabs: on);
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {
