@@ -5,6 +5,15 @@ All notable changes to Kerminal are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [1.11.1]
+
+### Fixed
+- 드래그로 선택한 글자가 **클릭해도 풀리지 않고** 키를 칠 때까지 남던 문제.
+  클릭하는 순간 마우스가 1~2px만 움직여도 드래그로 처리되어, 한 글자짜리 선택이 새로 생겨 남아
+  있었습니다. 이제 터미널을 왼쪽 클릭하면 항상 선택이 풀립니다(오른쪽 클릭 메뉴의 복사는 그대로).
+- **Ctrl+Shift+C · Ctrl+Insert · ⌘C** 로 복사한 뒤에도 선택이 남던 문제. Ctrl+C와 메뉴의 복사처럼
+  복사하면 선택이 풀립니다.
+
 ## [1.11.0]
 
 ### Added
