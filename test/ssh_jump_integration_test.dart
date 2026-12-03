@@ -9,7 +9,9 @@ import 'dart:io';
 
 import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kerminal/application/ssh_terminal_controller.dart';
 import 'package:kerminal/data/ssh/ssh_service.dart';
+import 'package:kerminal/domain/entities/port_forward.dart';
 import 'package:kerminal/domain/entities/ssh_connection_request.dart';
 import 'package:xterm/xterm.dart';
 
@@ -25,6 +27,7 @@ SshConnectionRequest _req(
   String? password,
   SshConnectionRequest? jump,
   String label = '',
+  List<PortForward> forwards = const [],
 }) =>
     SshConnectionRequest(
       host: '127.0.0.1',
@@ -34,6 +37,7 @@ SshConnectionRequest _req(
       password: password ?? _password,
       label: label,
       jump: jump,
+      forwards: forwards,
     );
 
 Future<bool> _acceptAll(String h, int p, String t, String f) async => true;
@@ -169,4 +173,107 @@ void main() {
     expect(text, contains('HOP2-OK'));
     session.close();
   }, skip: !_enabled);
+
+  group('port forwarding', () {
+    Future<int> freePort() async {
+      final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final p = s.port;
+      await s.close();
+      return p;
+    }
+
+    /// Reads the first line the far end sends: an SSH server greets first.
+    Future<String> banner(int port) async {
+      final socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
+      final line = await socket
+          .cast<List<int>>()
+          .transform(const SystemEncoding().decoder)
+          .first
+          .timeout(const Duration(seconds: 10));
+      socket.destroy();
+      return line;
+    }
+
+    Future<void> until(bool Function() ok) async {
+      for (var i = 0; i < 100 && !ok(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(ok(), isTrue);
+    }
+
+    for (final viaJump in [false, true]) {
+      test(
+          'a saved forward opens on connect and closes on disconnect'
+          '${viaJump ? ' (through a jump host)' : ''}', () async {
+        final local = await freePort();
+        // Forward to the target sshd as seen from the server: its greeting
+        // proves the bytes made the whole trip.
+        final controller = SshTerminalController();
+        await controller.connect(
+          _req(
+            viaJump ? _targetPort : _bastionPort,
+            jump: viaJump ? _req(_bastionPort) : null,
+            forwards: [
+              PortForward(
+                localPort: local,
+                remoteHost: '127.0.0.1',
+                remotePort: _targetPort,
+              ),
+            ],
+          ),
+          verifyHostKey: _acceptAll,
+        );
+        expect(controller.isConnected, isTrue);
+        final f = controller.forwards.single;
+        await until(() => f.status == ForwardStatus.listening);
+        expect(await banner(local), startsWith('SSH-2.0-OpenSSH'));
+
+        // Switched off: the port closes; back on: it opens again.
+        controller.setForwardEnabled(f, false);
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        await expectLater(
+          Socket.connect(InternetAddress.loopbackIPv4, local),
+          throwsA(isA<SocketException>()),
+        );
+        controller.setForwardEnabled(f, true);
+        await until(() => f.status == ForwardStatus.listening);
+        expect(await banner(local), startsWith('SSH-2.0-OpenSSH'));
+
+        // Reconnect reopens it.
+        await controller.reconnect();
+        await until(() => f.status == ForwardStatus.listening);
+        expect(await banner(local), startsWith('SSH-2.0-OpenSSH'));
+
+        controller.dispose();
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        // Closed with the session: the port can be bound again.
+        final again =
+            await ServerSocket.bind(InternetAddress.loopbackIPv4, local);
+        await again.close();
+      }, skip: !_enabled);
+    }
+
+    test('a forward added during the session opens straight away', () async {
+      final controller = SshTerminalController();
+      addTearDown(controller.dispose);
+      await controller.connect(_req(_bastionPort), verifyHostKey: _acceptAll);
+      final local = await freePort();
+      expect(
+        controller.addForward(PortForward(
+          localPort: local,
+          remoteHost: '127.0.0.1',
+          remotePort: _targetPort,
+        )),
+        isNull,
+      );
+      final f = controller.forwards.single;
+      await until(() => f.status == ForwardStatus.listening);
+      expect(await banner(local), startsWith('SSH-2.0-OpenSSH'));
+      // The same local port twice in one session is refused.
+      expect(
+        controller.addForward(PortForward(localPort: local, remotePort: 1)),
+        contains('already forwarded'),
+      );
+    }, skip: !_enabled);
+  });
 }

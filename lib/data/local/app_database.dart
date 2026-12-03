@@ -25,6 +25,9 @@ class Hosts extends Table {
   /// Id of another host to connect through first (added in schema 2).
   TextColumn get jumpHostId => text().nullable()();
 
+  /// Port forwards as a JSON list (added in schema 3).
+  TextColumn get portForwards => text().nullable()();
+
   @override
   Set<Column> get primaryKey => {id};
 }
@@ -35,7 +38,7 @@ class AppDatabase extends _$AppDatabase {
       : super(executor ?? openKerminalDatabase());
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   /// Without a strategy, drift's default `onUpgrade` throws — so the first time
   /// [schemaVersion] is raised, every existing install would fail to open its
@@ -49,6 +52,7 @@ class AppDatabase extends _$AppDatabase {
         onCreate: (m) => m.createAll(),
         onUpgrade: (m, from, to) async {
           if (from < 2) await m.addColumn(hosts, hosts.jumpHostId);
+          if (from < 3) await m.addColumn(hosts, hosts.portForwards);
         },
       );
 }

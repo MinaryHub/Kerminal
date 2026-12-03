@@ -1,3 +1,5 @@
+import 'port_forward.dart';
+
 /// How a connection authenticates.
 enum SshAuthKind { password, key }
 
@@ -14,6 +16,8 @@ class SshConnectionRequest {
     this.passphrase,
     this.label,
     this.jump,
+    this.hostId,
+    this.forwards = const [],
   });
 
   final String host;
@@ -36,6 +40,13 @@ class SshConnectionRequest {
   /// The server to connect through first (bastion / ProxyJump), with its own
   /// credentials. It may have a [jump] of its own.
   final SshConnectionRequest? jump;
+
+  /// The saved host this request was built from; null for a quick connect.
+  /// Lets the terminal save changes (such as a new port forward) back to it.
+  final String? hostId;
+
+  /// Port forwards to open once connected.
+  final List<PortForward> forwards;
 
   String get displayName => label?.isNotEmpty == true
       ? label!

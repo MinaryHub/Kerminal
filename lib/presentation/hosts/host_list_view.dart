@@ -187,6 +187,7 @@ class _HostListViewState extends ConsumerState<HostListView> {
       passphrase: p.passphrase,
       // Keep going through the same bastion, when this device has it (a
       // copy of a shared server may point at one only its owner has).
+      portForwards: p.portForwards,
       jumpHostId: (ref.read(hostsProvider).asData?.value ?? const <Host>[])
               .any((h) => h.id == p.jumpHostId)
           ? p.jumpHostId

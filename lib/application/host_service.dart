@@ -8,6 +8,7 @@ import '../data/crypto/backup_crypto.dart';
 import '../data/crypto/host_codec.dart';
 import '../data/vault/secure_vault.dart';
 import '../domain/entities/host.dart';
+import '../domain/entities/port_forward.dart';
 import '../domain/entities/ssh_connection_request.dart';
 import '../domain/repositories/host_repository.dart';
 
@@ -41,6 +42,8 @@ class HostService {
     String? privateKeyPem,
     String? passphrase,
     String? jumpHostId,
+    // Null keeps what the host already has (or none for a new host).
+    List<PortForward>? portForwards,
   }) async {
     final id = existing?.id ?? _uuid.v4();
     if (jumpHostId != null && jumpHostId.isEmpty) jumpHostId = null;
@@ -96,9 +99,20 @@ class HostService {
           (groupName?.trim().isEmpty ?? true) ? kDefaultGroup : groupName!.trim(),
       credentialId: credentialId,
       jumpHostId: jumpHostId,
+      portForwards: portForwards ?? existing?.portForwards ?? const [],
     );
     await _repo.upsertHost(host);
     return host;
+  }
+
+  /// Replaces a host's port forwards (from the terminal, while connected).
+  /// Returns the updated host, or null when it no longer exists.
+  Future<Host?> setPortForwards(String hostId, List<PortForward> forwards) async {
+    final host = await _repo.getHost(hostId);
+    if (host == null) return null;
+    final updated = host.copyWith(portForwards: forwards);
+    await _repo.upsertHost(updated);
+    return updated;
   }
 
   /// Most jump chains are one bastion; a few go through two. Anything deeper
@@ -163,6 +177,8 @@ class HostService {
         passphrase: cid == null ? null : await _vault.readSecret(_passKey(cid)),
         label: host.label,
         jump: jump,
+        hostId: host.id,
+        forwards: host.portForwards,
       );
     }
     return SshConnectionRequest(
@@ -173,6 +189,8 @@ class HostService {
       password: cid == null ? null : await _vault.readSecret(_pwKey(cid)),
       label: host.label,
       jump: jump,
+      hostId: host.id,
+      forwards: host.portForwards,
     );
   }
 
@@ -213,6 +231,7 @@ class HostService {
       privateKeyPem: privateKeyPem,
       passphrase: passphrase,
       jumpHostId: host.jumpHostId,
+      portForwards: host.portForwards,
     );
   }
 
@@ -244,6 +263,7 @@ class HostService {
         groupName: p.groupName,
         credentialId: id,
         jumpHostId: p.jumpHostId,
+        portForwards: p.portForwards,
       ),
     );
   }
@@ -274,6 +294,8 @@ class HostService {
         'username': h.username,
         'group': h.groupName,
         'authMethod': h.authMethod.name,
+        if (h.portForwards.isNotEmpty)
+          'portForwards': PortForward.listToJson(h.portForwards),
       };
       if (cid != null) {
         if (h.authMethod == AuthMethod.password) {
@@ -316,6 +338,7 @@ class HostService {
         password: h['password'] as String?,
         privateKeyPem: h['privateKey'] as String?,
         passphrase: h['passphrase'] as String?,
+        portForwards: PortForward.listFromJson(h['portForwards']),
       );
       final oldId = h['id'] as String?;
       if (oldId != null) created[oldId] = saved;

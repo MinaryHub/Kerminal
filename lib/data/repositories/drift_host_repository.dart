@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart';
 
 import '../../domain/entities/host.dart';
+import '../../domain/entities/port_forward.dart';
 import '../../domain/repositories/host_repository.dart';
 import '../local/app_database.dart';
 
@@ -25,7 +28,17 @@ class DriftHostRepository implements HostRepository {
         groupName: row.groupName,
         credentialId: row.credentialId,
         jumpHostId: row.jumpHostId,
+        portForwards: _decodeForwards(row.portForwards),
       );
+
+  static List<PortForward> _decodeForwards(String? text) {
+    if (text == null || text.isEmpty) return const [];
+    try {
+      return PortForward.listFromJson(jsonDecode(text));
+    } on FormatException {
+      return const []; // Damaged text must not hide the host itself.
+    }
+  }
 
   HostsCompanion _toCompanion(Host host) => HostsCompanion(
         id: Value(host.id),
@@ -37,6 +50,11 @@ class DriftHostRepository implements HostRepository {
         groupName: Value(host.groupName),
         credentialId: Value(host.credentialId),
         jumpHostId: Value(host.jumpHostId),
+        portForwards: Value(
+          host.portForwards.isEmpty
+              ? null
+              : jsonEncode(PortForward.listToJson(host.portForwards)),
+        ),
       );
 
   @override

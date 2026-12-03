@@ -10,7 +10,9 @@ import 'package:xterm/xterm.dart';
 import '../../application/sessions.dart';
 import '../../application/settings.dart';
 import '../../application/ssh_terminal_controller.dart';
+import '../../data/ssh/port_forwarder.dart' show portForwardingSupported;
 import '../../domain/entities/ssh_connection_request.dart';
+import 'port_forwards_sheet.dart';
 import 'remote_files_sheet.dart';
 import 'terminal_clipboard.dart';
 import 'terminal_palettes.dart';
@@ -573,6 +575,14 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
           onOpenFiles: _openFiles,
           onSearch: _openSearch,
           searchShortcut: _appleKeys ? '⌘F' : 'Ctrl+Shift+F',
+          controller: _controller,
+          onForwards: portForwardingSupported
+              ? () => showPortForwardsSheet(
+                    context,
+                    controller: _controller,
+                    request: widget.session.request,
+                  )
+              : null,
         ),
         // Only the status strip rebuilds on connection-state changes.
         AnimatedBuilder(
@@ -705,7 +715,14 @@ class _TargetHeader extends StatelessWidget {
     required this.onOpenFiles,
     required this.onSearch,
     required this.searchShortcut,
+    required this.controller,
+    required this.onForwards,
   });
+
+  final SshTerminalController controller;
+
+  /// Opens the port-forward sheet; null where forwarding is unavailable.
+  final VoidCallback? onForwards;
 
   final SshConnectionRequest request;
   final Color accent;
@@ -755,6 +772,33 @@ class _TargetHeader extends StatelessWidget {
               ),
             ),
           ),
+          if (onForwards != null)
+            ListenableBuilder(
+              listenable: controller.forwardsListenable,
+              builder: (context, _) {
+                final forwards = controller.forwards;
+                final open = forwards
+                    .where((f) => f.status == ForwardStatus.listening)
+                    .length;
+                final failed =
+                    forwards.any((f) => f.status == ForwardStatus.failed);
+                return IconButton(
+                  tooltip: forwards.isEmpty
+                      ? 'Port forwarding'
+                      : 'Port forwarding ($open of ${forwards.length} open)',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: onForwards,
+                  icon: Badge(
+                    isLabelVisible: forwards.isNotEmpty,
+                    backgroundColor: failed
+                        ? Theme.of(context).colorScheme.error
+                        : (open > 0 ? Colors.green : null),
+                    label: Text(failed ? '!' : '$open'),
+                    child: const Icon(Icons.swap_horiz, size: 18),
+                  ),
+                );
+              },
+            ),
           IconButton(
             tooltip: 'Find in output ($searchShortcut)',
             icon: const Icon(Icons.search, size: 18),

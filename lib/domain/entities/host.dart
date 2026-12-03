@@ -1,5 +1,7 @@
 import 'package:equatable/equatable.dart';
 
+import 'port_forward.dart';
+
 /// Group a host falls into when the user leaves the group field blank.
 const kDefaultGroup = 'Default';
 
@@ -32,6 +34,7 @@ class Host extends Equatable {
     this.groupName,
     this.credentialId,
     this.jumpHostId,
+    this.portForwards = const [],
   });
 
   final String id;
@@ -52,6 +55,9 @@ class Host extends Equatable {
   /// Null connects directly. The jump host may itself have a jump host.
   final String? jumpHostId;
 
+  /// Local port forwards opened whenever this host is connected.
+  final List<PortForward> portForwards;
+
   Host copyWith({
     String? id,
     String? label,
@@ -63,6 +69,7 @@ class Host extends Equatable {
     String? credentialId,
     String? jumpHostId,
     bool clearJumpHost = false,
+    List<PortForward>? portForwards,
   }) {
     return Host(
       id: id ?? this.id,
@@ -74,6 +81,7 @@ class Host extends Equatable {
       groupName: groupName ?? this.groupName,
       credentialId: credentialId ?? this.credentialId,
       jumpHostId: clearJumpHost ? null : (jumpHostId ?? this.jumpHostId),
+      portForwards: portForwards ?? this.portForwards,
     );
   }
 
@@ -88,5 +96,6 @@ class Host extends Equatable {
         groupName,
         credentialId,
         jumpHostId,
+        portForwards,
       ];
 }
