@@ -53,4 +53,17 @@ void main() {
     final t = _terminal([for (var i = 0; i < 50; i++) 'line $i'].join('\r\n'));
     expect(findInBuffer(t.buffer, 'line 0'), const [SearchMatch(0, 0, 0, 6)]);
   });
+
+  test('does not collapse tab or cursor-jump blank cells into adjacent words',
+      () {
+    // Tab jumps from col 3 to col 8 leaving cells 3..7 with codePoint == 0;
+    // CSI 3C jumps forward 3 columns leaving blank cells too.
+    final t = _terminal('foo\tbar\r\nabc\x1b[3Cdef\r\n');
+    expect(findInBuffer(t.buffer, 'foobar'), isEmpty);
+    expect(findInBuffer(t.buffer, 'abcdef'), isEmpty);
+    expect(findInBuffer(t.buffer, 'bar'), const [SearchMatch(0, 8, 0, 11)]);
+    expect(findInBuffer(t.buffer, 'abc   def'), const [
+      SearchMatch(1, 0, 1, 9),
+    ]);
+  });
 }

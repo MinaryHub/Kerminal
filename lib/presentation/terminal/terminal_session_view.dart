@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/gestures.dart'
     show PointerDeviceKind, kPrecisePointerPanSlop, kPrimaryMouseButton;
 
@@ -6,6 +10,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:xterm/xterm.dart';
 
 import '../../application/sessions.dart';
@@ -15,8 +21,9 @@ import '../../data/ssh/port_forwarder.dart' show portForwardingSupported;
 import '../../domain/entities/ssh_connection_request.dart';
 import 'port_forwards_sheet.dart';
 import 'remote_files_sheet.dart';
-import 'terminal_clipboard.dart';
 import 'session_palette.dart';
+import 'snippets_sheet.dart';
+import 'terminal_clipboard.dart';
 import 'terminal_palettes.dart';
 import 'terminal_search.dart';
 import 'terminal_toolbar.dart';
@@ -24,7 +31,8 @@ import 'terminal_toolbar.dart';
 /// On desktop/web, printable characters arrive as hardware key events; xterm's
 /// default text-input path only feeds them via the platform IME (mobile). So
 /// desktop uses hardware-keyboard mode; mobile keeps the soft keyboard.
-final bool _useHardwareKeyboard = kIsWeb ||
+bool get _useHardwareKeyboard =>
+    kIsWeb ||
     defaultTargetPlatform == TargetPlatform.windows ||
     defaultTargetPlatform == TargetPlatform.macOS ||
     defaultTargetPlatform == TargetPlatform.linux;
@@ -37,7 +45,8 @@ final bool _useHardwareKeyboard = kIsWeb ||
 /// rebuild it or steal keyboard focus. Focus is (re)requested whenever a
 /// connection becomes ready.
 /// Whether the platform uses ⌘ (rather than Ctrl) for copy and paste.
-final bool _appleKeys = defaultTargetPlatform == TargetPlatform.macOS ||
+bool get _appleKeys =>
+    defaultTargetPlatform == TargetPlatform.macOS ||
     defaultTargetPlatform == TargetPlatform.iOS;
 
 /// Copy/paste keys for Windows, Linux and Android hardware keyboards.
@@ -47,9 +56,8 @@ final bool _appleKeys = defaultTargetPlatform == TargetPlatform.macOS ||
 /// Ctrl+Shift for their own actions, so that is where select-all and copy go.
 /// Ctrl+V keeps pasting, as Windows users expect. Apple platforms keep the
 /// library defaults (⌘C/⌘V/⌘A), which never collide with the shell.
-final Map<ShortcutActivator, Intent>? _terminalShortcuts =
-    defaultTargetPlatform == TargetPlatform.macOS ||
-            defaultTargetPlatform == TargetPlatform.iOS
+Map<ShortcutActivator, Intent>? get _terminalShortcuts =>
+    _appleKeys
         ? null
         : {
             const SingleActivator(
@@ -83,6 +91,7 @@ class TerminalSessionView extends ConsumerStatefulWidget {
     required this.session,
     this.accent = Colors.teal,
     this.active = false,
+    this.compact = false,
     this.onWorkspaceKey,
     super.key,
   });
@@ -96,6 +105,10 @@ class TerminalSessionView extends ConsumerStatefulWidget {
   /// Whether this is the currently selected tab. When it flips to true the
   /// terminal grabs keyboard focus so the user can type immediately.
   final bool active;
+
+  /// Phone/compact workspace layout: uses a slimmer target header and omits the
+  /// host name that the active tab directly above already shows.
+  final bool compact;
 
   /// Tab shortcuts (⌘T, ⌘W, ⌘1…9 …) from the workspace. Given first refusal on
   /// every key so the terminal never swallows them.
@@ -126,6 +139,8 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
     debugLabel: 'terminal search',
     onKeyEvent: _onSearchKey,
   );
+  Timer? _searchDebounce;
+  String _lastSearchQuery = '';
   List<SearchMatch> _matches = const [];
 
   /// One highlight per hit, in the same order. Its anchors move with the text
@@ -135,6 +150,7 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
   int _current = -1;
 
   static const _searchLimit = 1000;
+  static const _searchDebounceThreshold = 500;
 
   @override
   void initState() {
@@ -373,6 +389,9 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
   }
 
   void _closeSearch() {
+    _searchDebounce?.cancel();
+    _searchDebounce = null;
+    _lastSearchQuery = '';
     _clearMarks();
     setState(() {
       _searchOpen = false;
@@ -408,7 +427,23 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
     );
   }
 
+  void _onSearchChanged(String query) {
+    _searchDebounce?.cancel();
+    if (query.isEmpty ||
+        _controller.terminal.buffer.lines.length <= _searchDebounceThreshold) {
+      _runSearch(query);
+      return;
+    }
+    _searchDebounce = Timer(const Duration(milliseconds: 120), () {
+      _searchDebounce = null;
+      if (mounted && _searchOpen) _runSearch(query);
+    });
+  }
+
   void _runSearch(String query) {
+    _searchDebounce?.cancel();
+    _searchDebounce = null;
+    _lastSearchQuery = query;
     _clearMarks();
     final buffer = _controller.terminal.buffer;
     final matches = findInBuffer(buffer, query, limit: _searchLimit);
@@ -529,9 +564,15 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
                   border: InputBorder.none,
                   hintText: 'Find in output ($find)',
                 ),
-                onChanged: _runSearch,
+                onChanged: _onSearchChanged,
                 onSubmitted: (_) {
-                  _step(-1);
+                  _searchDebounce?.cancel();
+                  _searchDebounce = null;
+                  if (_lastSearchQuery != _searchText.text) {
+                    _runSearch(_searchText.text);
+                  } else {
+                    _step(-1);
+                  }
                   _searchFocus.requestFocus();
                 },
                 // Keep the keyboard up after Enter so the next hit is one
@@ -573,6 +614,8 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
+    _searchDebounce = null;
     _controller.removeListener(_onStatusChanged);
     _controller.onRemoteCopy = null;
     _clearMarks();
@@ -590,13 +633,19 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
     final palette = TerminalPalette.byId(
       ref.watch(settingsProvider.select((s) => s.terminalPaletteId)),
     );
+    final showDesktopToolbar =
+        ref.watch(settingsProvider.select((s) => s.showDesktopToolbar));
+    final useHardware = _useHardwareKeyboard;
+    final showToolbar = !useHardware || showDesktopToolbar;
 
     return Column(
       children: [
         _TargetHeader(
           request: widget.session.request,
           accent: widget.accent,
+          compact: widget.compact,
           onOpenFiles: _openFiles,
+          onSnippets: _openSnippets,
           onSearch: _openSearch,
           searchShortcut: _appleKeys ? '⌘F' : 'Ctrl+Shift+F',
           controller: _controller,
@@ -607,6 +656,17 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
                     request: widget.session.request,
                   )
               : null,
+          onSaveServer:
+              widget.session.request.hostId == null ? _saveQuickConnect : null,
+          onSaveOutput: _saveOutput,
+          onCopyOutput: _copyAllOutput,
+          onClearOutput: _clearOutput,
+          onReconnect: _reconnect,
+          showToolbarToggle: useHardware,
+          toolbarVisible: showDesktopToolbar,
+          onToggleToolbar: () => ref
+              .read(settingsProvider.notifier)
+              .setShowDesktopToolbar(!showDesktopToolbar),
         ),
         // Only the status strip rebuilds on connection-state changes.
         AnimatedBuilder(
@@ -671,11 +731,11 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
                   focusNode: _focusNode,
                   // Desktop: right-click for Copy / Paste / Select all. Touch
                   // copies through the toolbar's Copy key instead.
-                  onSecondaryTapDown: _useHardwareKeyboard
+                  onSecondaryTapDown: useHardware
                       ? (details, _) => _showTerminalMenu(details.globalPosition)
                       : null,
                   autofocus: true,
-                  hardwareKeyboardOnly: _useHardwareKeyboard,
+                  hardwareKeyboardOnly: useHardware,
                   theme: palette.viewTheme,
                   textStyle: TerminalStyle(fontSize: fontSize),
                   shortcuts: _terminalShortcuts,
@@ -687,19 +747,102 @@ class _TerminalSessionViewState extends ConsumerState<TerminalSessionView> {
         ),
         // Toolbar sends keys programmatically; exclude it from focus traversal
         // so tapping a key never steals keyboard focus from the terminal.
-        ExcludeFocus(
-          child: TerminalToolbar(
-            terminal: _controller.terminal,
-            selection: _selection,
-            onToggleKeyboard: _useHardwareKeyboard ? null : _toggleKeyboard,
+        if (showToolbar)
+          ExcludeFocus(
+            child: TerminalToolbar(
+              terminal: _controller.terminal,
+              selection: _selection,
+              production: widget.session.request.production,
+              onToggleKeyboard: useHardware ? null : _toggleKeyboard,
+            ),
           ),
-        ),
       ],
     );
   }
 
+  Future<void> _openSnippets() async {
+    final text = await showSnippetsSheet(
+      context,
+      production: widget.session.request.production,
+    );
+    if (text == null || text.isEmpty || !mounted) return;
+    _controller.terminal.onOutput?.call(text);
+    _focusTerminal();
+  }
+
   void _reconnect() =>
       ref.read(sessionsProvider.notifier).reconnect(widget.session.id);
+
+  void _saveQuickConnect() {
+    context.pushNamed('newHost', extra: widget.session.request);
+  }
+
+  Future<void> _copyAllOutput() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final text = _controller.exportScrollback();
+    if (text.isEmpty) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('No terminal output to copy yet.')),
+      );
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: text));
+    messenger.showSnackBar(
+      const SnackBar(
+        duration: Duration(seconds: 1),
+        content: Text('Copied terminal output'),
+      ),
+    );
+  }
+
+  Future<void> _saveOutput() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final text = _controller.exportScrollback();
+    if (text.isEmpty) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('No terminal output to save yet.')),
+      );
+      return;
+    }
+    final safeName = widget.session.request.displayName
+        .replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    final fileName = '${safeName.isEmpty ? 'session' : safeName}.log';
+    final bytes = Uint8List.fromList(utf8.encode(text));
+    try {
+      final isDesktop = !kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.windows ||
+              defaultTargetPlatform == TargetPlatform.macOS ||
+              defaultTargetPlatform == TargetPlatform.linux);
+      String? savedPath;
+      if (isDesktop) {
+        final loc = await getSaveLocation(suggestedName: fileName);
+        if (loc == null) return;
+        await XFile.fromData(bytes, name: fileName).saveTo(loc.path);
+        savedPath = loc.path;
+      } else {
+        final dir = await getApplicationDocumentsDirectory();
+        final path = '${dir.path}/$fileName';
+        await XFile.fromData(bytes, name: fileName).saveTo(path);
+        savedPath = path;
+      }
+      messenger.showSnackBar(
+        SnackBar(content: Text('Saved terminal output to $savedPath')),
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not save output: $e')),
+      );
+    }
+  }
+
+  void _clearOutput() {
+    _clearMarks();
+    _selection.clearSelection();
+    // ESC[2J clears visible screen, ESC[3J clears scrollback, ESC[H homes cursor.
+    _controller.terminal.write('\x1b[2J\x1b[3J\x1b[H');
+    _focusTerminal();
+  }
 
   /// Opens file transfer on this session's live connection.
   Future<void> _openFiles() async {
@@ -739,11 +882,21 @@ class _TargetHeader extends StatelessWidget {
   const _TargetHeader({
     required this.request,
     required this.accent,
+    required this.compact,
     required this.onOpenFiles,
+    required this.onSnippets,
     required this.onSearch,
     required this.searchShortcut,
     required this.controller,
     required this.onForwards,
+    this.onSaveServer,
+    required this.onSaveOutput,
+    required this.onCopyOutput,
+    required this.onClearOutput,
+    required this.onReconnect,
+    required this.showToolbarToggle,
+    required this.toolbarVisible,
+    required this.onToggleToolbar,
   });
 
   final SshTerminalController controller;
@@ -753,6 +906,10 @@ class _TargetHeader extends StatelessWidget {
 
   final SshConnectionRequest request;
   final Color accent;
+  final bool compact;
+
+  /// Opens saved command snippets for this session.
+  final VoidCallback onSnippets;
 
   /// Opens find-in-output for this terminal.
   final VoidCallback onSearch;
@@ -760,6 +917,20 @@ class _TargetHeader extends StatelessWidget {
 
   /// Opens the remote file browser for this connection.
   final VoidCallback onOpenFiles;
+
+  /// Saves an ad-hoc quick-connect session as a permanent server; null when
+  /// already backed by a saved host.
+  final VoidCallback? onSaveServer;
+
+  final VoidCallback onSaveOutput;
+  final VoidCallback onCopyOutput;
+  final VoidCallback onClearOutput;
+  final VoidCallback onReconnect;
+
+  /// Desktop-only toggle for the on-screen special-key toolbar.
+  final bool showToolbarToggle;
+  final bool toolbarVisible;
+  final VoidCallback onToggleToolbar;
 
   @override
   Widget build(BuildContext context) {
@@ -776,7 +947,10 @@ class _TargetHeader extends StatelessWidget {
     ].join('  ·  ');
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 8 : 12,
+        vertical: compact ? 2 : 6,
+      ),
       decoration: BoxDecoration(
         color: accent.withValues(alpha: 0.16),
         border: Border(
@@ -786,23 +960,28 @@ class _TargetHeader extends StatelessWidget {
       ),
       child: Row(
         children: [
-          Icon(Icons.circle, size: 10, color: accent),
+          Icon(Icons.circle, size: compact ? 8 : 10, color: accent),
           const SizedBox(width: 8),
-          Text(
-            request.displayName,
-            style: const TextStyle(fontWeight: FontWeight.w600),
-          ),
-          if (request.production) ...[
-            const SizedBox(width: 8),
+          if (!compact) ...[
+            Text(
+              request.displayName,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            if (request.production) ...[
+              const SizedBox(width: 8),
+              const ProductionBadge(),
+            ],
+            const SizedBox(width: 10),
+          ] else if (request.production) ...[
             const ProductionBadge(),
+            const SizedBox(width: 6),
           ],
-          const SizedBox(width: 10),
-          Flexible(
+          Expanded(
             child: Text(
               target,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 12,
+                fontSize: compact ? 11.5 : 12,
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
@@ -822,6 +1001,10 @@ class _TargetHeader extends StatelessWidget {
                       ? 'Port forwarding'
                       : 'Port forwarding ($open of ${forwards.length} open)',
                   visualDensity: VisualDensity.compact,
+                  padding: compact ? const EdgeInsets.all(4) : null,
+                  constraints: compact
+                      ? const BoxConstraints(minWidth: 32, minHeight: 32)
+                      : null,
                   onPressed: onForwards,
                   icon: Badge(
                     isLabelVisible: forwards.isNotEmpty,
@@ -835,9 +1018,23 @@ class _TargetHeader extends StatelessWidget {
               },
             ),
           IconButton(
+            tooltip: 'Saved commands',
+            icon: const Icon(Icons.bolt_outlined, size: 18),
+            visualDensity: VisualDensity.compact,
+            padding: compact ? const EdgeInsets.all(4) : null,
+            constraints: compact
+                ? const BoxConstraints(minWidth: 32, minHeight: 32)
+                : null,
+            onPressed: onSnippets,
+          ),
+          IconButton(
             tooltip: 'Find in output ($searchShortcut)',
             icon: const Icon(Icons.search, size: 18),
             visualDensity: VisualDensity.compact,
+            padding: compact ? const EdgeInsets.all(4) : null,
+            constraints: compact
+                ? const BoxConstraints(minWidth: 32, minHeight: 32)
+                : null,
             onPressed: onSearch,
           ),
           // Sits in the header rather than the key toolbar: it belongs to the
@@ -846,7 +1043,96 @@ class _TargetHeader extends StatelessWidget {
             tooltip: 'Browse files on this server',
             icon: const Icon(Icons.folder_outlined, size: 18),
             visualDensity: VisualDensity.compact,
+            padding: compact ? const EdgeInsets.all(4) : null,
+            constraints: compact
+                ? const BoxConstraints(minWidth: 32, minHeight: 32)
+                : null,
             onPressed: onOpenFiles,
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'Session actions',
+            icon: const Icon(Icons.more_vert, size: 18),
+            padding: EdgeInsets.zero,
+            constraints: compact
+                ? const BoxConstraints(minWidth: 32, minHeight: 32)
+                : null,
+            onSelected: (v) {
+              switch (v) {
+                case 'save_server':
+                  onSaveServer?.call();
+                case 'toggle_toolbar':
+                  onToggleToolbar();
+                case 'save_output':
+                  onSaveOutput();
+                case 'copy_output':
+                  onCopyOutput();
+                case 'clear':
+                  onClearOutput();
+                case 'reconnect':
+                  onReconnect();
+              }
+            },
+            itemBuilder: (_) => [
+              if (onSaveServer != null)
+                const PopupMenuItem(
+                  value: 'save_server',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.bookmark_add_outlined),
+                    title: Text('Save server…'),
+                  ),
+                ),
+              if (showToolbarToggle)
+                PopupMenuItem(
+                  value: 'toggle_toolbar',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.keyboard_outlined),
+                    title: Text(
+                      toolbarVisible ? 'Hide key toolbar' : 'Show key toolbar',
+                    ),
+                  ),
+                ),
+              const PopupMenuItem(
+                value: 'save_output',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.save_alt),
+                  title: Text('Save output…'),
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'copy_output',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.copy_all),
+                  title: Text('Copy all output'),
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'clear',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.cleaning_services_outlined),
+                  title: Text('Clear scrollback'),
+                ),
+              ),
+              const PopupMenuDivider(),
+              const PopupMenuItem(
+                value: 'reconnect',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.refresh),
+                  title: Text('Reconnect'),
+                ),
+              ),
+            ],
           ),
         ],
       ),

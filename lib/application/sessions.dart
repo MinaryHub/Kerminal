@@ -225,3 +225,17 @@ final sessionsProvider =
     NotifierProvider<SessionsController, List<TerminalSession>>(
   SessionsController.new,
 );
+
+/// Signals [TerminalTabsPage] to focus a specific session tab after navigation
+/// (e.g. tapping an already-open server from the home host list).
+class ActiveSessionIdNotifier extends Notifier<String?> {
+  @override
+  String? build() => null;
+
+  void set(String? id) => state = id;
+}
+
+final activeSessionIdProvider =
+    NotifierProvider<ActiveSessionIdNotifier, String?>(
+  ActiveSessionIdNotifier.new,
+);

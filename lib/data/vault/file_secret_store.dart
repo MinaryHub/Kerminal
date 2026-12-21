@@ -21,7 +21,11 @@ SecretStore? macosSecretStore() =>
 /// keychain but is the pragmatic option on macOS without an Apple Developer
 /// signing identity.
 class FileSecretStore implements SecretStore {
-  FileSecretStore();
+  FileSecretStore({Future<Directory> Function()? directoryProvider})
+      : _directoryProvider =
+            directoryProvider ?? getApplicationSupportDirectory;
+
+  final Future<Directory> Function() _directoryProvider;
 
   Map<String, String>? _cache;
   Uint8List? _key;
@@ -51,17 +55,40 @@ class FileSecretStore implements SecretStore {
   }
 
   Future<void> _load() async {
-    final dir = await getApplicationSupportDirectory();
+    final dir = await _directoryProvider();
+    if (!await dir.exists()) await dir.create(recursive: true);
     final keyFile = File(p.join(dir.path, 'vault.key'));
     final dataFile = File(p.join(dir.path, 'vault.enc'));
     _dataFile = dataFile;
 
+    Uint8List? loadedKey;
     if (await keyFile.exists()) {
-      _key = base64.decode((await keyFile.readAsString()).trim());
+      try {
+        final decoded = base64.decode((await keyFile.readAsString()).trim());
+        if (decoded.length == SymmetricCrypto.keyLength) {
+          loadedKey = decoded;
+        }
+      } catch (_) {
+        // Handled below: preserve the damaged key file and issue a fresh key.
+      }
+      if (loadedKey == null) {
+        final savedKey = await _preserveUnreadable(keyFile);
+        final savedData = await dataFile.exists()
+            ? await _preserveUnreadable(dataFile)
+            : null;
+        debugPrint(
+          'kerminal: secret vault key was unreadable and kept at '
+          '${savedKey?.path ?? keyFile.path}'
+          '${savedData == null ? '' : ' (vault kept at ${savedData.path})'}.',
+        );
+      }
+    }
+
+    if (loadedKey != null) {
+      _key = loadedKey;
     } else {
       _key = SymmetricCrypto.randomKey();
-      await keyFile.writeAsString(base64.encode(_key!), flush: true);
-      await _restrictPermissions(keyFile);
+      await _writeAtomically(keyFile, base64.encode(_key!));
     }
 
     if (!await dataFile.exists()) {
@@ -89,12 +116,23 @@ class FileSecretStore implements SecretStore {
     }
   }
 
+  /// Writes [contents] to a sibling `.tmp` file, restricts its permissions to
+  /// `600`, and renames it into place so a crash mid-write never leaves a
+  /// truncated vault and the file is never world-readable before `chmod`.
+  Future<void> _writeAtomically(File target, String contents) async {
+    final tmp = File('${target.path}.tmp');
+    await tmp.writeAsString(contents, flush: true);
+    await _restrictPermissions(tmp);
+    await tmp.rename(target.path);
+  }
+
   /// Renames an undecryptable vault to a free `vault.enc.unreadable-N` slot so
   /// nothing is lost, and returns the new location.
   Future<File?> _preserveUnreadable(File dataFile) async {
     try {
       for (var i = 0;; i++) {
-        final candidate = File('${dataFile.path}.unreadable${i == 0 ? '' : '-$i'}');
+        final candidate =
+            File('${dataFile.path}.unreadable${i == 0 ? '' : '-$i'}');
         if (await candidate.exists()) continue;
         return await dataFile.rename(candidate.path);
       }
@@ -118,14 +156,17 @@ class FileSecretStore implements SecretStore {
     final cache = Map<String, String>.from(_cache!);
     final file = _dataFile!;
     final key = _key!;
-    return _writeQueue = _writeQueue.then((_) async {
-      final created = !await file.exists();
-      await file.writeAsString(
+    // Advance the queue regardless of whether the previous write failed: a
+    // transient disk error must surface to its caller without permanently
+    // poisoning every later write in this session.
+    final op = _writeQueue.then(
+      (_) => _writeAtomically(
+        file,
         SymmetricCrypto.encrypt(jsonEncode(cache), key),
-        flush: true,
-      );
-      if (created) await _restrictPermissions(file);
-    });
+      ),
+    );
+    _writeQueue = op.catchError((Object _) {});
+    return op;
   }
 
   @override

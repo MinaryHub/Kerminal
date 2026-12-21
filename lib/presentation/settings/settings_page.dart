@@ -1,16 +1,21 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../application/account_providers.dart';
 import '../../application/app_lock.dart';
+import '../../application/known_hosts.dart';
 import '../../core/donation_config.dart';
 import '../../application/providers.dart';
 import '../../application/settings.dart';
+import '../../application/snippets.dart';
 import '../../data/crypto/backup_crypto.dart';
 import '../../data/platform/device_auth.dart';
 import '../../application/support_links.dart';
@@ -18,117 +23,214 @@ import '../../application/update_providers.dart';
 import '../../application/update_service.dart';
 import '../terminal/terminal_palettes.dart';
 
+bool get _desktopKeyboardPlatform =>
+    kIsWeb ||
+    defaultTargetPlatform == TargetPlatform.windows ||
+    defaultTargetPlatform == TargetPlatform.macOS ||
+    defaultTargetPlatform == TargetPlatform.linux;
+
 /// App preferences: terminal theme mode and font size, persisted immediately.
-class SettingsPage extends ConsumerWidget {
+class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final settings = ref.watch(settingsProvider);
-    final controller = ref.read(settingsProvider.notifier);
-
+  Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text('Account & Sync',
-              style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          const _AccountSection(),
-          const SizedBox(height: 28),
-          Text('Appearance', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 12),
-          SegmentedButton<ThemeMode>(
-            segments: const [
-              ButtonSegment(
-                value: ThemeMode.system,
-                label: Text('System'),
-                icon: Icon(Icons.brightness_auto),
-              ),
-              ButtonSegment(
-                value: ThemeMode.light,
-                label: Text('Light'),
-                icon: Icon(Icons.light_mode),
-              ),
-              ButtonSegment(
-                value: ThemeMode.dark,
-                label: Text('Dark'),
-                icon: Icon(Icons.dark_mode),
-              ),
-            ],
-            selected: {settings.themeMode},
-            onSelectionChanged: (s) => controller.setThemeMode(s.first),
-          ),
-          const SizedBox(height: 28),
-          Text('Terminal', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 4),
-          Row(
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final hPad = math.max(16.0, (constraints.maxWidth - 680) / 2);
+          return ListView(
+            padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 24),
             children: [
-              const Icon(Icons.format_size, size: 20),
-              Expanded(
-                child: Slider(
-                  min: 8,
-                  max: 28,
-                  divisions: 20,
-                  label: settings.fontSize.round().toString(),
-                  value: settings.fontSize,
-                  onChanged: (v) => controller.setFontSize(v),
+              Text(
+                'Account & Sync',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 8),
+              const _AccountSection(),
+              const SizedBox(height: 28),
+              const _AppearanceSection(),
+              const SizedBox(height: 28),
+              const _TerminalSettingsSection(),
+              const _KnownHostsTile(),
+              const _SecuritySection(),
+              const SizedBox(height: 28),
+              Text(
+                'Version & updates',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 8),
+              const _UpdateSection(),
+              const SizedBox(height: 28),
+              Text('Backup', style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 8),
+              const _BackupSection(),
+              const SizedBox(height: 28),
+              Text('Support', style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 8),
+              const _SupportSection(),
+              // Hidden entirely when no donation page is configured, so a build
+              // without one never shows a dead link.
+              if (DonationConfig.isConfigured) ...[
+                const SizedBox(height: 28),
+                Text(
+                  'Support development',
+                  style: Theme.of(context).textTheme.titleMedium,
                 ),
-              ),
-              SizedBox(
-                width: 36,
-                child: Text('${settings.fontSize.round()}',
-                    textAlign: TextAlign.end),
-              ),
+                const SizedBox(height: 8),
+                const _DonationSection(),
+              ],
             ],
-          ),
-          const SizedBox(height: 12),
-          _PalettePicker(
-            selectedId: settings.terminalPaletteId,
-            fontSize: settings.fontSize,
-            onSelected: controller.setTerminalPalette,
-          ),
-          const SizedBox(height: 8),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            secondary: const Icon(Icons.tab_outlined),
-            title: const Text('Reopen tabs on launch'),
-            subtitle: const Text(
-              'Saved servers that were open when Kerminal closed connect '
-              'again. With "Keep session alive" on, you land back in the '
-              'same shell.',
-            ),
-            value: settings.reopenTabs,
-            onChanged: controller.setReopenTabs,
-          ),
-          const _SecuritySection(),
-          const SizedBox(height: 28),
-          Text('Version & updates',
-              style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          const _UpdateSection(),
-          const SizedBox(height: 28),
-          Text('Backup', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          const _BackupSection(),
-          const SizedBox(height: 28),
-          Text('Support', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          const _SupportSection(),
-          // Hidden entirely when no donation page is configured, so a build
-          // without one never shows a dead link.
-          if (DonationConfig.isConfigured) ...[
-            const SizedBox(height: 28),
-            Text(
-              'Support development',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            const SizedBox(height: 8),
-            const _DonationSection(),
-          ],
-        ],
+          );
+        },
       ),
+    );
+  }
+}
+
+class _AppearanceSection extends ConsumerWidget {
+  const _AppearanceSection();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final themeMode = ref.watch(settingsProvider.select((s) => s.themeMode));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Appearance', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 12),
+        SegmentedButton<ThemeMode>(
+          segments: const [
+            ButtonSegment(
+              value: ThemeMode.system,
+              label: Text('System'),
+              icon: Icon(Icons.brightness_auto),
+            ),
+            ButtonSegment(
+              value: ThemeMode.light,
+              label: Text('Light'),
+              icon: Icon(Icons.light_mode),
+            ),
+            ButtonSegment(
+              value: ThemeMode.dark,
+              label: Text('Dark'),
+              icon: Icon(Icons.dark_mode),
+            ),
+          ],
+          selected: {themeMode},
+          onSelectionChanged: (s) =>
+              ref.read(settingsProvider.notifier).setThemeMode(s.first),
+        ),
+      ],
+    );
+  }
+}
+
+class _TerminalSettingsSection extends ConsumerWidget {
+  const _TerminalSettingsSection();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Terminal', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 4),
+        const _FontSizeSlider(),
+        const SizedBox(height: 12),
+        const _TerminalPaletteSection(),
+        const SizedBox(height: 8),
+        const _ReopenTabsToggle(),
+        if (_desktopKeyboardPlatform) const _DesktopToolbarToggle(),
+      ],
+    );
+  }
+}
+
+class _FontSizeSlider extends ConsumerWidget {
+  const _FontSizeSlider();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final fontSize = ref.watch(settingsProvider.select((s) => s.fontSize));
+    return Row(
+      children: [
+        const Icon(Icons.format_size, size: 20),
+        Expanded(
+          child: Slider(
+            min: 8,
+            max: 28,
+            divisions: 20,
+            label: fontSize.round().toString(),
+            value: fontSize,
+            onChanged: (v) =>
+                ref.read(settingsProvider.notifier).setFontSize(v),
+          ),
+        ),
+        SizedBox(
+          width: 36,
+          child: Text('${fontSize.round()}', textAlign: TextAlign.end),
+        ),
+      ],
+    );
+  }
+}
+
+class _TerminalPaletteSection extends ConsumerWidget {
+  const _TerminalPaletteSection();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final selectedId =
+        ref.watch(settingsProvider.select((s) => s.terminalPaletteId));
+    final fontSize = ref.watch(settingsProvider.select((s) => s.fontSize));
+    return _PalettePicker(
+      selectedId: selectedId,
+      fontSize: fontSize,
+      onSelected: ref.read(settingsProvider.notifier).setTerminalPalette,
+    );
+  }
+}
+
+class _ReopenTabsToggle extends ConsumerWidget {
+  const _ReopenTabsToggle();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final reopenTabs = ref.watch(settingsProvider.select((s) => s.reopenTabs));
+    return SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      secondary: const Icon(Icons.tab_outlined),
+      title: const Text('Reopen tabs on launch'),
+      subtitle: const Text(
+        'Saved servers that were open when Kerminal closed connect '
+        'again. With "Keep session alive" on, you land back in the '
+        'same shell.',
+      ),
+      value: reopenTabs,
+      onChanged: ref.read(settingsProvider.notifier).setReopenTabs,
+    );
+  }
+}
+
+class _DesktopToolbarToggle extends ConsumerWidget {
+  const _DesktopToolbarToggle();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final showToolbar =
+        ref.watch(settingsProvider.select((s) => s.showDesktopToolbar));
+    return SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      secondary: const Icon(Icons.keyboard_outlined),
+      title: const Text('Show key toolbar on desktop'),
+      subtitle: const Text(
+        'Keep the bottom special-key bar visible on desktop and web. '
+        'Off by default to leave more room for output.',
+      ),
+      value: showToolbar,
+      onChanged: ref.read(settingsProvider.notifier).setShowDesktopToolbar,
     );
   }
 }
@@ -163,7 +265,8 @@ class _SecuritySection extends ConsumerWidget {
         ref.watch(appLockAvailableProvider).asData?.value ?? false;
     final name = deviceAuthName();
     if (!available || name == null) return const SizedBox.shrink();
-    final settings = ref.watch(settingsProvider);
+    final (appLock, lockAfter) =
+        ref.watch(settingsProvider.select((s) => (s.appLock, s.lockAfter)));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -179,18 +282,18 @@ class _SecuritySection extends ConsumerWidget {
             'does not open your servers. Connections keep running while '
             'locked.',
           ),
-          value: settings.appLock,
+          value: appLock,
           onChanged: (on) => _toggle(context, ref, on),
         ),
-        if (settings.appLock)
+        if (appLock)
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.timer_outlined),
             title: const Text('Lock again'),
             subtitle: const Text('After leaving the app'),
             trailing: DropdownButton<Duration>(
-              value: AppSettings.lockAfterChoices.contains(settings.lockAfter)
-                  ? settings.lockAfter
+              value: AppSettings.lockAfterChoices.contains(lockAfter)
+                  ? lockAfter
                   : AppSettings.defaultLockAfter,
               items: [
                 for (final d in AppSettings.lockAfterChoices)
@@ -476,8 +579,10 @@ class _BackupSection extends ConsumerWidget {
     if (passphrase == null || !context.mounted) return;
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final envelope =
-          await ref.read(hostServiceProvider).exportEncrypted(passphrase);
+      final snippets = ref.read(snippetsProvider.notifier).exportJson();
+      final envelope = await ref
+          .read(hostServiceProvider)
+          .exportEncrypted(passphrase, snippets: snippets);
       final location = await getSaveLocation(
         suggestedName: 'kerminal-hosts.kerminal',
         acceptedTypeGroups: const [
@@ -513,10 +618,23 @@ class _BackupSection extends ConsumerWidget {
     if (passphrase == null || !context.mounted) return;
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final count =
-          await ref.read(hostServiceProvider).importEncrypted(content, passphrase);
+      var importedSnippets = 0;
+      final count = await ref.read(hostServiceProvider).importEncrypted(
+        content,
+        passphrase,
+        onSnippets: (raw) async {
+          importedSnippets =
+              await ref.read(snippetsProvider.notifier).importJson(raw);
+        },
+      );
+      if (count > 0) {
+        runSyncPass(ref).ignore();
+      }
+      final extra = importedSnippets > 0
+          ? ' and $importedSnippets saved command(s)'
+          : '';
       messenger.showSnackBar(
-        SnackBar(content: Text('Imported $count host(s).')),
+        SnackBar(content: Text('Imported $count host(s)$extra.')),
       );
     } on BackupDecryptException {
       messenger.showSnackBar(
@@ -531,55 +649,268 @@ class _BackupSection extends ConsumerWidget {
 
   /// Prompts for a passphrase. When [confirm] is true, requires the two entries
   /// to match. Returns null if cancelled.
-  Future<String?> _askPassphrase(BuildContext context,
-      {required bool confirm}) {
-    final pass = TextEditingController();
-    final pass2 = TextEditingController();
-    final formKey = GlobalKey<FormState>();
-    return showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(confirm ? 'Set backup passphrase' : 'Enter passphrase'),
-        content: Form(
-          key: formKey,
+  Future<String?> _askPassphrase(
+    BuildContext context, {
+    required bool confirm,
+  }) =>
+      showDialog<String>(
+        context: context,
+        builder: (_) => _PassphraseDialog(confirm: confirm),
+      );
+}
+
+class _PassphraseDialog extends StatefulWidget {
+  const _PassphraseDialog({required this.confirm});
+
+  final bool confirm;
+
+  @override
+  State<_PassphraseDialog> createState() => _PassphraseDialogState();
+}
+
+class _PassphraseDialogState extends State<_PassphraseDialog> {
+  final _pass = TextEditingController();
+  final _pass2 = TextEditingController();
+  final _formKey = GlobalKey<FormState>();
+
+  @override
+  void dispose() {
+    _pass.dispose();
+    _pass2.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    if (_formKey.currentState!.validate()) {
+      Navigator.pop(context, _pass.text);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(
+        widget.confirm ? 'Set backup passphrase' : 'Enter passphrase',
+      ),
+      content: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextFormField(
+              controller: _pass,
+              obscureText: true,
+              autofocus: true,
+              decoration: const InputDecoration(labelText: 'Passphrase'),
+              validator: (v) =>
+                  (v == null || v.length < 4) ? 'At least 4 characters' : null,
+              onFieldSubmitted: widget.confirm ? null : (_) => _submit(),
+            ),
+            if (widget.confirm)
+              TextFormField(
+                controller: _pass2,
+                obscureText: true,
+                decoration:
+                    const InputDecoration(labelText: 'Confirm passphrase'),
+                validator: (v) =>
+                    v != _pass.text ? 'Passphrases do not match' : null,
+                onFieldSubmitted: (_) => _submit(),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('OK'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Entry point to inspect and forget trusted SSH host keys (`known_hosts`).
+class _KnownHostsTile extends ConsumerStatefulWidget {
+  const _KnownHostsTile();
+
+  @override
+  ConsumerState<_KnownHostsTile> createState() => _KnownHostsTileState();
+}
+
+class _KnownHostsTileState extends ConsumerState<_KnownHostsTile> {
+  @override
+  Widget build(BuildContext context) {
+    final count = ref.watch(knownHostsProvider).entries().length;
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: const Icon(Icons.fingerprint),
+      title: const Text('Trusted host keys'),
+      subtitle: Text(
+        count == 0
+            ? 'No server fingerprints trusted yet'
+            : '$count trusted server fingerprint${count == 1 ? '' : 's'}',
+      ),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () async {
+        await showModalBottomSheet<void>(
+          context: context,
+          isScrollControlled: true,
+          showDragHandle: true,
+          builder: (_) => const _KnownHostsSheet(),
+        );
+        if (mounted) setState(() {});
+      },
+    );
+  }
+}
+
+class _KnownHostsSheet extends ConsumerStatefulWidget {
+  const _KnownHostsSheet();
+
+  @override
+  ConsumerState<_KnownHostsSheet> createState() => _KnownHostsSheetState();
+}
+
+class _KnownHostsSheetState extends ConsumerState<_KnownHostsSheet> {
+  String _query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final service = ref.watch(knownHostsProvider);
+    final entries = service.entries();
+    final q = _query.trim().toLowerCase();
+    final filtered = [
+      for (final e in entries.entries)
+        if (q.isEmpty ||
+            e.key.toLowerCase().contains(q) ||
+            e.value.toLowerCase().contains(q))
+          e,
+    ];
+
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          0,
+          20,
+          MediaQuery.viewInsetsOf(context).bottom + 20,
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.75,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              TextFormField(
-                controller: pass,
-                obscureText: true,
-                autofocus: true,
-                decoration: const InputDecoration(labelText: 'Passphrase'),
-                validator: (v) => (v == null || v.length < 4)
-                    ? 'At least 4 characters'
-                    : null,
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Trusted host keys',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  if (entries.isNotEmpty)
+                    TextButton(
+                      onPressed: () async {
+                        await service.clearAll();
+                        if (mounted) setState(() {});
+                      },
+                      child: const Text('Forget all'),
+                    ),
+                ],
               ),
-              if (confirm)
-                TextFormField(
-                  controller: pass2,
-                  obscureText: true,
-                  decoration:
-                      const InputDecoration(labelText: 'Confirm passphrase'),
-                  validator: (v) =>
-                      v != pass.text ? 'Passphrases do not match' : null,
+              Text(
+                'Fingerprints you trusted when connecting. Forget a server '
+                'after reinstalling it so Kerminal asks to trust its new key.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              if (entries.length >= 4) ...[
+                const SizedBox(height: 12),
+                TextField(
+                  autocorrect: false,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    prefixIcon: const Icon(Icons.search, size: 18),
+                    hintText: 'Filter by address or fingerprint',
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                  ),
+                  onChanged: (v) => setState(() => _query = v),
+                ),
+              ],
+              const SizedBox(height: 12),
+              if (entries.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  child: Text('No trusted host keys stored on this device.'),
+                )
+              else if (filtered.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  child: Text('Nothing matches "$_query".'),
+                )
+              else
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: filtered.length,
+                    itemBuilder: (context, i) {
+                      final item = filtered[i];
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text(item.key),
+                        subtitle: Text(
+                          item.value,
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 11.5,
+                          ),
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              tooltip: 'Copy fingerprint',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.copy, size: 18),
+                              onPressed: () {
+                                Clipboard.setData(
+                                  ClipboardData(text: item.value),
+                                );
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    duration: const Duration(seconds: 1),
+                                    content: Text('Copied ${item.key} key'),
+                                  ),
+                                );
+                              },
+                            ),
+                            IconButton(
+                              tooltip: 'Forget key',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.delete_outline, size: 18),
+                              onPressed: () async {
+                                await service.forgetKey(item.key);
+                                if (mounted) setState(() {});
+                              },
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
                 ),
             ],
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (formKey.currentState!.validate()) {
-                Navigator.pop(context, pass.text);
-              }
-            },
-            child: const Text('OK'),
-          ),
-        ],
       ),
     );
   }

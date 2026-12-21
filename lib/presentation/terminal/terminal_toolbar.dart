@@ -29,6 +29,7 @@ class TerminalToolbar extends StatefulWidget {
     required this.terminal,
     this.selection,
     this.onToggleKeyboard,
+    this.production = false,
     super.key,
   });
 
@@ -42,6 +43,10 @@ class TerminalToolbar extends StatefulWidget {
   /// copy it.
   final TerminalController? selection;
 
+  /// Whether this terminal is connected to a production server (prompts before
+  /// immediately running a saved command).
+  final bool production;
+
   @override
   State<TerminalToolbar> createState() => _TerminalToolbarState();
 }
@@ -52,16 +57,24 @@ enum _Mod { off, oneShot, latched }
 
 class _TerminalToolbarState extends State<TerminalToolbar> {
   _Mod _ctrl = _Mod.off;
+  _Mod _alt = _Mod.off;
+
+  /// Whether our interceptor is currently installed around [Terminal.onOutput].
+  /// Tracked separately from [_sink] because [Terminal.onOutput] may be null
+  /// while a connection is still coming up.
+  bool _armed = false;
 
   /// The real output sink, saved while our interceptor is installed in its
-  /// place. Null whenever we are not intercepting.
+  /// place.
   void Function(String)? _sink;
 
   /// The interceptor we installed, kept so we can tell "still ours" from
-  /// "replaced by a reconnect" before restoring.
+  /// "replaced externally" before restoring or sending raw output.
   void Function(String)? _installed;
 
   bool get _ctrlOn => _ctrl != _Mod.off;
+  bool get _altOn => _alt != _Mod.off;
+  bool get _anyModOn => _ctrlOn || _altOn;
 
   @override
   void initState() {
@@ -72,6 +85,15 @@ class _TerminalToolbarState extends State<TerminalToolbar> {
   @override
   void didUpdateWidget(TerminalToolbar old) {
     super.didUpdateWidget(old);
+    if (old.terminal != widget.terminal) {
+      if (_armed && identical(old.terminal.onOutput, _installed)) {
+        old.terminal.onOutput = _sink;
+      }
+      _armed = false;
+      _sink = null;
+      _installed = null;
+      if (_anyModOn) _armModifiers();
+    }
     if (old.selection != widget.selection) {
       old.selection?.removeListener(_onSelection);
       widget.selection?.addListener(_onSelection);
@@ -92,9 +114,13 @@ class _TerminalToolbarState extends State<TerminalToolbar> {
     if (has != _hasSelection && mounted) setState(() => _hasSelection = has);
   }
 
-  /// Types a saved command into the shell, without Enter.
+  /// Types a saved command into the shell, without Enter (unless the user chose
+  /// Run in the sheet, which appends `\r`).
   Future<void> _openSnippets() async {
-    final text = await showSnippetsSheet(context);
+    final text = await showSnippetsSheet(
+      context,
+      production: widget.production,
+    );
     if (text == null || text.isEmpty || !mounted) return;
     _sendRaw(text);
   }
@@ -116,9 +142,22 @@ class _TerminalToolbarState extends State<TerminalToolbar> {
   // ------------------------------------------------------------------ input
 
   /// Sends literal text straight to the shell, bypassing our own interceptor —
-  /// toolbar keys apply Ctrl themselves, so passing through it would apply the
-  /// modifier twice.
-  void _sendRaw(String text) => (_sink ?? widget.terminal.onOutput)?.call(text);
+  /// toolbar keys apply modifiers themselves, so passing through it would apply
+  /// them twice. If [Terminal.onOutput] was replaced externally while armed,
+  /// re-binds to the live callback rather than writing to a stale sink.
+  void _sendRaw(String text) {
+    if (_armed && !identical(widget.terminal.onOutput, _installed)) {
+      _armed = false;
+      _sink = null;
+      _installed = null;
+      final target = widget.terminal.onOutput;
+      if (_anyModOn) _armModifiers();
+      target?.call(text);
+      return;
+    }
+    final target = _armed ? _sink : widget.terminal.onOutput;
+    target?.call(text);
+  }
 
   /// Ctrl+letter is just the letter with the top three bits cleared: `a` (0x61)
   /// becomes 0x01, `r` becomes 0x12 (^R). The handful of punctuation controls
@@ -129,91 +168,126 @@ class _TerminalToolbarState extends State<TerminalToolbar> {
     if (c >= 0x61 && c <= 0x7a) return String.fromCharCode(c - 0x60); // a–z
     if (c >= 0x41 && c <= 0x5a) return String.fromCharCode(c - 0x40); // A–Z
     if (c == 0x3f) return String.fromCharCode(0x7f); // ^? → DEL
+    if (c == 0x20 || c == 0x40) return String.fromCharCode(0x00); // ^Space / ^@
     if (c >= 0x5b && c <= 0x5f) return String.fromCharCode(c - 0x40); // [ \ ] ^ _
     return text; // Nothing sensible to map — send it through unchanged.
   }
 
-  /// Installs a one-use wrapper around [Terminal.onOutput].
+  /// Applies armed Ctrl and/or Alt (ESC prefix) to a soft-keyboard keystroke.
+  String _applyModifiers(String data) {
+    if (data.isEmpty) return data;
+    var out = _ctrlOn ? _toControl(data) : data;
+    if (_altOn) out = '\x1b$out';
+    return out;
+  }
+
+  /// Installs a wrapper around [Terminal.onOutput] while Ctrl or Alt is active.
   ///
   /// Characters typed on the soft keyboard never pass through this widget —
-  /// they go from the platform IME into xterm directly — so a modifier that
-  /// only coloured a button could never turn the next keystroke into `Ctrl+R`.
-  /// Wrapping the output funnel is what lets it: the next chunk of text on its
-  /// way to SSH is converted, then the real sink is put back.
-  void _armCtrl() {
-    if (_sink != null) return; // already armed
+  /// they go from the platform IME into xterm directly — so wrapping the output
+  /// funnel converts the next typed character and then disarms one-shot
+  /// modifiers (or stays armed when latched).
+  void _armModifiers() {
+    if (_armed) {
+      if (identical(widget.terminal.onOutput, _installed)) return;
+      // Replaced underneath us: drop the stale reference and wrap the new one.
+      _armed = false;
+      _sink = null;
+      _installed = null;
+    }
     final original = widget.terminal.onOutput;
     void interceptor(String data) {
       if (!mounted) {
-        // Disposed between arming and this keystroke — pass it through
-        // untouched rather than reaching for a widget that is gone.
         original?.call(data);
         return;
       }
       _restoreSink();
-      original?.call(_toControl(data));
-      switch (_ctrl) {
-        case _Mod.latched:
-          _armCtrl(); // held down — stay armed for the key after this one
-        case _Mod.oneShot:
-          setState(() => _ctrl = _Mod.off);
-        case _Mod.off:
-          break;
+      original?.call(_applyModifiers(data));
+      var changed = false;
+      if (_ctrl == _Mod.oneShot) {
+        _ctrl = _Mod.off;
+        changed = true;
       }
+      if (_alt == _Mod.oneShot) {
+        _alt = _Mod.off;
+        changed = true;
+      }
+      if (_anyModOn) {
+        _armModifiers(); // At least one modifier is latched — stay armed.
+      }
+      if (changed) setState(() {});
     }
 
+    _armed = true;
     _sink = original;
     _installed = interceptor;
     widget.terminal.onOutput = interceptor;
   }
 
-  /// Puts the real sink back, unless a reconnect has already replaced it — in
-  /// that case the new one is live and ours is stale, so we leave it alone.
+  /// Puts the real sink back, unless something else has already replaced it.
   void _restoreSink() {
-    if (_sink == null) return;
+    if (!_armed) return;
     if (identical(widget.terminal.onOutput, _installed)) {
       widget.terminal.onOutput = _sink;
     }
+    _armed = false;
     _sink = null;
     _installed = null;
+  }
+
+  void _syncArming() {
+    if (_anyModOn) {
+      _armModifiers();
+    } else {
+      _restoreSink();
+    }
   }
 
   void _cycleCtrl() {
     HapticFeedback.selectionClick();
     setState(() {
-      switch (_ctrl) {
-        case _Mod.off:
-          _ctrl = _Mod.oneShot;
-          _armCtrl();
-        case _Mod.oneShot:
-          _ctrl = _Mod.latched; // stays armed
-        case _Mod.latched:
-          _ctrl = _Mod.off;
-          _restoreSink();
-      }
+      _ctrl = switch (_ctrl) {
+        _Mod.off => _Mod.oneShot,
+        _Mod.oneShot => _Mod.latched,
+        _Mod.latched => _Mod.off,
+      };
+      _syncArming();
     });
   }
 
-  /// Called after a *toolbar* key fires: a one-shot modifier has now been spent.
+  void _cycleAlt() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _alt = switch (_alt) {
+        _Mod.off => _Mod.oneShot,
+        _Mod.oneShot => _Mod.latched,
+        _Mod.latched => _Mod.off,
+      };
+      _syncArming();
+    });
+  }
+
+  /// Called after a *toolbar* key fires: any one-shot modifier has been spent.
   void _consumeOneShot() {
-    if (_ctrl != _Mod.oneShot) return;
-    _restoreSink();
-    setState(() => _ctrl = _Mod.off);
+    if (_ctrl != _Mod.oneShot && _alt != _Mod.oneShot) return;
+    setState(() {
+      if (_ctrl == _Mod.oneShot) _ctrl = _Mod.off;
+      if (_alt == _Mod.oneShot) _alt = _Mod.off;
+      _syncArming();
+    });
   }
 
   void _tapKey(TerminalKey key) {
-    widget.terminal.keyInput(key, ctrl: _ctrlOn);
+    widget.terminal.keyInput(key, ctrl: _ctrlOn, alt: _altOn);
     _consumeOneShot();
   }
 
   void _tapText(String text) {
-    _sendRaw(_ctrlOn ? _toControl(text) : text);
+    _sendRaw(_anyModOn ? _applyModifiers(text) : text);
     _consumeOneShot();
   }
 
-  /// Sends a raw escape sequence (Home/End/PgUp/PgDn). Written out rather than
-  /// routed through [TerminalKey] so the set of keys we offer isn't limited to
-  /// the enum members this xterm version happens to expose.
+  /// Sends a raw escape sequence (Home/End/PgUp/PgDn/^C).
   void _tapSeq(String sequence) {
     _sendRaw(sequence);
     _consumeOneShot();
@@ -269,7 +343,7 @@ class _TerminalToolbarState extends State<TerminalToolbar> {
     // Pinned: the keys a session leans on constantly. Ctrl leads because it is
     // the one key that unlocks all the others.
     final pinned = <Widget>[
-      _CtrlChip(state: _ctrl, onTap: _cycleCtrl),
+      _ModChip(label: 'Ctrl', state: _ctrl, onTap: _cycleCtrl),
       // Ctrl+C is by far the most used combination (stop a command); one tap
       // instead of Ctrl, then the soft keyboard's c.
       _key('^C', 'Stop the running command (Ctrl+C)', () => _tapSeq('\x03')),
@@ -294,6 +368,7 @@ class _TerminalToolbarState extends State<TerminalToolbar> {
       if (widget.onToggleKeyboard != null)
         _icon(Icons.keyboard_hide_outlined, 'Show or hide the keyboard',
             widget.onToggleKeyboard!),
+      _ModChip(label: 'Alt', state: _alt, onTap: _cycleAlt),
       _icon(Icons.bolt_outlined, 'Saved commands', _openSnippets),
       _key('←', 'Left', () => _tapKey(TerminalKey.arrowLeft), repeat: true),
       _key('→', 'Right', () => _tapKey(TerminalKey.arrowRight), repeat: true),
@@ -438,13 +513,18 @@ class _ChipState extends State<_Chip> {
   }
 }
 
-/// The Ctrl key, which has to *look* like what it is doing. An armed modifier
-/// that isn't obvious sends `c` where the user meant `Ctrl+C` — so the state
-/// shows in fill and border, not colour alone, and latched adds a lock icon so
-/// it survives a glance in sunlight or with impaired colour vision.
-class _CtrlChip extends StatelessWidget {
-  const _CtrlChip({required this.state, required this.onTap});
+/// A modifier key (Ctrl or Alt), which has to *look* like what it is doing. An
+/// armed modifier that isn't obvious sends `c` where the user meant `Ctrl+C` —
+/// so the state shows in fill and border, not colour alone, and latched adds a
+/// lock icon so it survives a glance in sunlight or with impaired colour vision.
+class _ModChip extends StatelessWidget {
+  const _ModChip({
+    required this.label,
+    required this.state,
+    required this.onTap,
+  });
 
+  final String label;
   final _Mod state;
   final VoidCallback onTap;
 
@@ -456,9 +536,9 @@ class _CtrlChip extends StatelessWidget {
 
     return Tooltip(
       message: switch (state) {
-        _Mod.off => 'Ctrl — tap, then press a key',
-        _Mod.oneShot => 'Ctrl applies to the next key — tap again to hold it',
-        _Mod.latched => 'Ctrl is held — tap to release',
+        _Mod.off => '$label — tap, then press a key',
+        _Mod.oneShot => '$label applies to the next key — tap again to hold it',
+        _Mod.latched => '$label is held — tap to release',
       },
       triggerMode: TooltipTriggerMode.longPress,
       child: OutlinedButton(
@@ -480,7 +560,7 @@ class _CtrlChip extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text('Ctrl'),
+            Text(label),
             if (latched) ...[
               const SizedBox(width: 3),
               const Icon(Icons.lock, size: 12),

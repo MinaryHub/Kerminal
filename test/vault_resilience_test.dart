@@ -1,6 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kerminal/application/known_hosts.dart';
 import 'package:kerminal/data/crypto/backup_crypto.dart';
+import 'package:kerminal/data/vault/file_secret_store.dart';
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -73,6 +77,80 @@ void main() {
         service.check('example.com', 22, 'SHA256:xyz'),
         HostKeyStatus.matched,
       );
+    });
+  });
+
+  group('FileSecretStore resilience', () {
+    test('persists secrets atomically across restarts without leaving .tmp',
+        () async {
+      final dir = await Directory.systemTemp.createTemp('kerminal-vault-');
+      addTearDown(() => dir.delete(recursive: true));
+
+      final store1 = FileSecretStore(directoryProvider: () async => dir);
+      await Future.wait([
+        store1.write('cred:1/password', 's1'),
+        store1.write('cred:2/password', 's2'),
+      ]);
+      expect(await File(p.join(dir.path, 'vault.enc.tmp')).exists(), isFalse);
+
+      final store2 = FileSecretStore(directoryProvider: () async => dir);
+      expect(await store2.read('cred:1/password'), 's1');
+      expect(await store2.read('cred:2/password'), 's2');
+    });
+
+    test('recovers from a truncated vault.key while preserving originals',
+        () async {
+      final dir = await Directory.systemTemp.createTemp('kerminal-vault-key-');
+      addTearDown(() => dir.delete(recursive: true));
+
+      final store1 = FileSecretStore(directoryProvider: () async => dir);
+      await store1.write('cred:1/password', 'secret');
+
+      // Simulate a damaged 0-byte or non-32-byte vault.key after disk trouble.
+      await File(p.join(dir.path, 'vault.key')).writeAsString('short');
+
+      final store2 = FileSecretStore(directoryProvider: () async => dir);
+      expect(await store2.read('cred:1/password'), isNull);
+      expect(
+        await File(p.join(dir.path, 'vault.key.unreadable')).exists(),
+        isTrue,
+      );
+      expect(
+        await File(p.join(dir.path, 'vault.enc.unreadable')).exists(),
+        isTrue,
+      );
+
+      // Subsequent writes work normally with the new 32-byte key.
+      await store2.write('cred:1/password', 'fresh');
+      final store3 = FileSecretStore(directoryProvider: () async => dir);
+      expect(await store3.read('cred:1/password'), 'fresh');
+    });
+
+    test('a failed write does not poison subsequent writes in the queue',
+        () async {
+      final dir = await Directory.systemTemp.createTemp('kerminal-vault-q-');
+      addTearDown(() async {
+        await Process.run('chmod', ['700', dir.path]);
+        await dir.delete(recursive: true);
+      });
+
+      final store = FileSecretStore(directoryProvider: () async => dir);
+      await store.write('cred:a', 'ok');
+
+      // Block creating vault.enc.tmp temporarily -> write fails.
+      final blockingDir = Directory(p.join(dir.path, 'vault.enc.tmp'));
+      await blockingDir.create();
+      await expectLater(
+        store.write('cred:b', 'fail-once'),
+        throwsA(isA<FileSystemException>()),
+      );
+
+      // Remove the blocker -> queue must still function for subsequent writes!
+      await blockingDir.delete();
+      await store.write('cred:c', 'recovered');
+
+      final reloaded = FileSecretStore(directoryProvider: () async => dir);
+      expect(await reloaded.read('cred:c'), 'recovered');
     });
   });
 }

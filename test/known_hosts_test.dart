@@ -38,4 +38,35 @@ void main() {
     await svc.forget('h', 22);
     expect(svc.check('h', 22, 'SHA256:a'), HostKeyStatus.unknown);
   });
+
+  test('normalizes hostname case and IPv6 brackets, keeping legacy reads',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'known_hosts': '{"Legacy.Example.COM:22":"SHA256:old"}',
+    });
+    final svc = KnownHostsService(await SharedPreferences.getInstance());
+    expect(
+      svc.check('legacy.example.com', 22, 'SHA256:old'),
+      HostKeyStatus.matched,
+    );
+
+    await svc.trust('Server.Example.COM', 22, 'SHA256:fp1');
+    expect(
+      svc.check('server.example.com', 22, 'SHA256:fp1'),
+      HostKeyStatus.matched,
+    );
+
+    await svc.trust('[2001:DB8::1]', 2222, 'SHA256:v6');
+    expect(
+      svc.check('2001:db8::1', 2222, 'SHA256:v6'),
+      HostKeyStatus.matched,
+    );
+
+    final all = svc.entries();
+    expect(all.keys, containsAll(['server.example.com:22', '[2001:db8::1]:2222']));
+    await svc.forgetKey('server.example.com:22');
+    expect(svc.check('server.example.com', 22, 'SHA256:fp1'), HostKeyStatus.unknown);
+    await svc.clearAll();
+    expect(svc.entries(), isEmpty);
+  });
 }

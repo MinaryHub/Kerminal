@@ -74,6 +74,9 @@ class _ImportSheetState extends ConsumerState<_ImportSheet> {
       chosen: chosen.map((h) => h.alias).toSet(),
       saved: ref.read(hostsProvider).asData?.value ?? const <Host>[],
     );
+    if (result.added > 0) {
+      runSyncPass(ref).ignore();
+    }
     if (!mounted) return;
     Navigator.pop(context);
     final added = result.added;

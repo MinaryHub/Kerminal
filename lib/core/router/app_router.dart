@@ -33,7 +33,11 @@ final appRouter = GoRouter(
     GoRoute(
       path: '/host/new',
       name: 'newHost',
-      builder: (context, state) => const AddEditHostPage(),
+      builder: (context, state) => AddEditHostPage(
+        prefill: state.extra is SshConnectionRequest
+            ? state.extra as SshConnectionRequest
+            : null,
+      ),
     ),
     GoRoute(
       path: '/host/edit',

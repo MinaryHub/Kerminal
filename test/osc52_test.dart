@@ -9,6 +9,8 @@ void main() {
     expect(decodeOsc52(['c', '7JWI64WV']), '안녕');
     // Missing padding is accepted, as some senders omit it.
     expect(decodeOsc52(['', 'aGVsbG8']), 'hello');
+    // Multi-line wrapped base64 (e.g. GNU `base64` 76-column output).
+    expect(decodeOsc52(['c', 'aGVs\r\nbG8=\n']), 'hello');
   });
 
   test('ignores reads, clears and junk', () {

@@ -12,6 +12,7 @@ class AppSettings {
     this.reopenTabs = true,
     this.appLock = false,
     this.lockAfter = defaultLockAfter,
+    this.showDesktopToolbar = false,
   });
 
   /// Ask for the device's fingerprint / face / PIN to open the app.
@@ -30,6 +31,10 @@ class AppSettings {
   /// Reopen the tabs of saved servers that were open when the app last
   /// closed (or was closed by the system in the background).
   final bool reopenTabs;
+
+  /// Whether to show the on-screen special-key toolbar on desktop/web where a
+  /// hardware keyboard is available. Hidden by default to reclaim terminal rows.
+  final bool showDesktopToolbar;
 
   /// Width of the host-list sidebar beside the terminal on wide screens.
   final double sidebarWidth;
@@ -53,6 +58,7 @@ class AppSettings {
     bool? reopenTabs,
     bool? appLock,
     Duration? lockAfter,
+    bool? showDesktopToolbar,
   }) =>
       AppSettings(
         themeMode: themeMode ?? this.themeMode,
@@ -62,6 +68,7 @@ class AppSettings {
         reopenTabs: reopenTabs ?? this.reopenTabs,
         appLock: appLock ?? this.appLock,
         lockAfter: lockAfter ?? this.lockAfter,
+        showDesktopToolbar: showDesktopToolbar ?? this.showDesktopToolbar,
       );
 }
 
@@ -80,6 +87,7 @@ class SettingsController extends Notifier<AppSettings> {
   static const _kReopenTabs = 'settings.reopenTabs';
   static const _kAppLock = 'settings.appLock';
   static const _kLockAfter = 'settings.lockAfterSeconds';
+  static const _kDesktopToolbar = 'settings.showDesktopToolbar';
 
   SharedPreferences get _prefs => ref.read(sharedPreferencesProvider);
 
@@ -104,6 +112,7 @@ class SettingsController extends Notifier<AppSettings> {
                 AppSettings.defaultLockAfter.inSeconds)
             .clamp(0, 24 * 3600),
       ),
+      showDesktopToolbar: _prefs.getBool(_kDesktopToolbar) ?? false,
     );
   }
 
@@ -122,6 +131,11 @@ class SettingsController extends Notifier<AppSettings> {
   Future<void> setReopenTabs(bool on) async {
     await _prefs.setBool(_kReopenTabs, on);
     state = state.copyWith(reopenTabs: on);
+  }
+
+  Future<void> setShowDesktopToolbar(bool on) async {
+    await _prefs.setBool(_kDesktopToolbar, on);
+    state = state.copyWith(showDesktopToolbar: on);
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {

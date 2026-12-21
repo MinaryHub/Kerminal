@@ -300,10 +300,13 @@ class HostService {
 
   // --- Encrypted backup / sharing ---
 
-  /// Bundles every host (metadata + secrets) and encrypts it with [passphrase].
-  /// The result is safe to share (e.g. via Google Drive): without the
-  /// passphrase it cannot be decrypted.
-  Future<String> exportEncrypted(String passphrase) async {
+  /// Bundles every host (metadata + secrets, plus optional saved command
+  /// [snippets]) and encrypts it with [passphrase]. The result is safe to share
+  /// (e.g. via Google Drive): without the passphrase it cannot be decrypted.
+  Future<String> exportEncrypted(
+    String passphrase, {
+    List<Map<String, dynamic>>? snippets,
+  }) async {
     final hosts = await _repo.getHosts();
     final items = <Map<String, dynamic>>[];
     for (final h in hosts) {
@@ -335,14 +338,22 @@ class HostService {
       }
       items.add(item);
     }
-    final plaintext = jsonEncode({'version': 1, 'hosts': items});
+    final plaintext = jsonEncode({
+      'version': 1,
+      'hosts': items,
+      if (snippets != null && snippets.isNotEmpty) 'snippets': snippets,
+    });
     return BackupCrypto.encrypt(plaintext, passphrase);
   }
 
   /// Imports hosts from an encrypted backup, adding them as new hosts (secrets
   /// go to the vault). Returns the number imported. Throws
   /// [BackupDecryptException] on a wrong passphrase / corrupt file.
-  Future<int> importEncrypted(String envelope, String passphrase) async {
+  Future<int> importEncrypted(
+    String envelope,
+    String passphrase, {
+    Future<void> Function(Object? snippets)? onSnippets,
+  }) async {
     final String plaintext;
     try {
       plaintext = BackupCrypto.decrypt(envelope, passphrase);
@@ -380,6 +391,9 @@ class HostService {
       if (host != null && jump != null) {
         await _repo.upsertHost(host.copyWith(jumpHostId: jump.id));
       }
+    }
+    if (onSnippets != null && data.containsKey('snippets')) {
+      await onSnippets(data['snippets']);
     }
     return hosts.length;
   }

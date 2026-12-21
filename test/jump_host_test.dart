@@ -250,6 +250,37 @@ Host plain
       );
     });
 
+    test('resolveProxyJump handles bracketed IPv6:port and bare IPv6', () {
+      final all = parser.parse('''
+Host v6port
+  HostName 10.0.0.10
+  ProxyJump ops@[2001:db8::1]:2222
+Host v6bare
+  HostName 10.0.0.11
+  ProxyJump 2001:db8::abcd
+Host v6bad
+  HostName 10.0.0.12
+  ProxyJump [2001:db8::1]:99999
+''');
+      SshConfigHost entry(String alias) =>
+          all.firstWhere((h) => h.alias == alias);
+
+      final withPort =
+          resolveProxyJump(entry('v6port'), all, const []) as NewJump;
+      expect(
+        (withPort.host, withPort.port, withPort.user),
+        ('2001:db8::1', 2222, 'ops'),
+      );
+
+      final bare = resolveProxyJump(entry('v6bare'), all, const []) as NewJump;
+      expect((bare.host, bare.port, bare.user), ('2001:db8::abcd', 22, ''));
+
+      expect(
+        resolveProxyJump(entry('v6bad'), all, const []),
+        isA<UnsupportedJump>(),
+      );
+    });
+
     test('import wires jumps, pulling in an unticked bastion', () async {
       final all = parser.parse('''
 Host bastion
