@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,15 +11,20 @@ import '../../data/ssh/key_generator.dart';
 import '../../data/ssh/port_forwarder.dart' show portForwardingSupported;
 import '../../domain/entities/host.dart';
 import '../../domain/entities/port_forward.dart';
+import '../../domain/entities/ssh_connection_request.dart';
 import '../terminal/session_palette.dart';
 import 'port_forward_dialog.dart';
 
 /// Create or edit a saved host. Secrets entered here are written to the secure
 /// vault by [HostService]; only non-secret metadata reaches the database.
 class AddEditHostPage extends ConsumerStatefulWidget {
-  const AddEditHostPage({this.existing, super.key});
+  const AddEditHostPage({this.existing, this.prefill, super.key});
 
   final Host? existing;
+
+  /// Optional connection details from a running quick-connect tab ("Save
+  /// server…"), so the user can keep a working ad-hoc session without retyping.
+  final SshConnectionRequest? prefill;
 
   bool get isEditing => existing != null;
 
@@ -60,17 +68,30 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
   void initState() {
     super.initState();
     final e = widget.existing;
-    _label = TextEditingController(text: e?.label ?? '');
-    _host = TextEditingController(text: e?.hostname ?? '');
-    _port = TextEditingController(text: (e?.port ?? 22).toString());
-    _user = TextEditingController(text: e?.username ?? '');
+    final p = widget.prefill;
+    _label = TextEditingController(
+      text: e?.label ?? p?.label ?? p?.host ?? '',
+    );
+    _host = TextEditingController(text: e?.hostname ?? p?.host ?? '');
+    _port = TextEditingController(text: (e?.port ?? p?.port ?? 22).toString());
+    _user = TextEditingController(text: e?.username ?? p?.username ?? '');
     _group = TextEditingController(text: e?.groupName ?? '');
-    _authMethod = e?.authMethod ?? AuthMethod.password;
+    _authMethod = e?.authMethod ??
+        (p?.authKind == SshAuthKind.key
+            ? AuthMethod.sshKey
+            : AuthMethod.password);
     _jumpHostId = e?.jumpHostId;
-    _forwards = [...?e?.portForwards];
-    _persistent = e?.persistentSession ?? false;
-    _production = e?.production ?? false;
-    _startup = TextEditingController(text: e?.startupCommand ?? '');
+    _forwards = [...?(e?.portForwards ?? p?.forwards)];
+    _persistent = e?.persistentSession ?? p?.persistentSession ?? false;
+    _production = e?.production ?? p?.production ?? false;
+    _startup = TextEditingController(
+      text: e?.startupCommand ?? p?.startupCommand ?? '',
+    );
+    if (e == null && p != null) {
+      if (p.password != null) _password.text = p.password!;
+      if (p.privateKeyPem != null) _privateKey.text = p.privateKeyPem!;
+      if (p.passphrase != null) _passphrase.text = p.passphrase!;
+    }
   }
 
   Future<void> _editForward([int? index]) async {
@@ -212,13 +233,35 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
     );
   }
 
+  Future<void> _loadKeyFile() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final file = await openFile();
+      if (file == null || !mounted) return;
+      final text = await file.readAsString();
+      if (!mounted) return;
+      setState(() => _privateKey.text = text);
+      messenger.showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text('Loaded private key from ${file.name}'),
+        ),
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not read key file: $e')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final editing = widget.isEditing;
-    // The saved secret belongs to the saved auth method. After switching
-    // method there is nothing to keep, so a new secret is required.
-    final keepSecret =
-        editing && widget.existing!.authMethod == _authMethod;
+    // The saved secret belongs to the saved auth method (when a credentialId
+    // was actually assigned). After switching method there is nothing to keep.
+    final keepSecret = editing &&
+        widget.existing!.credentialId != null &&
+        widget.existing!.authMethod == _authMethod;
     final secretHint =
         keepSecret ? 'Leave blank to keep the saved secret' : null;
 
@@ -236,254 +279,275 @@ class _AddEditHostPageState extends ConsumerState<AddEditHostPage> {
       ),
       body: Form(
         key: _formKey,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            TextFormField(
-              controller: _label,
-              decoration: const InputDecoration(
-                labelText: 'Name',
-                hintText: 'Production web server',
-                helperText: 'Shown in your list — call it whatever you like',
-              ),
-              validator: (v) =>
-                  (v == null || v.trim().isEmpty) ? 'Required' : null,
-            ),
-            const SizedBox(height: 12),
-            Row(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final hPad = math.max(16.0, (constraints.maxWidth - 680) / 2);
+            return ListView(
+              padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 24),
               children: [
-                Expanded(
-                  flex: 3,
-                  child: TextFormField(
-                    controller: _host,
-                    decoration: const InputDecoration(
-                      labelText: 'Address',
-                      hintText: 'example.com or 192.168.0.10',
-                    ),
-                    autocorrect: false,
-                    validator: (v) =>
-                        (v == null || v.trim().isEmpty) ? 'Required' : null,
+                TextFormField(
+                  controller: _label,
+                  textInputAction: TextInputAction.next,
+                  decoration: const InputDecoration(
+                    labelText: 'Name',
+                    hintText: 'Production web server',
+                    helperText: 'Shown in your list — call it whatever you like',
                   ),
+                  validator: (v) =>
+                      (v == null || v.trim().isEmpty) ? 'Required' : null,
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: TextFormField(
-                    controller: _port,
-                    decoration: const InputDecoration(labelText: 'Port'),
-                    keyboardType: TextInputType.number,
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: TextFormField(
+                        controller: _host,
+                        textInputAction: TextInputAction.next,
+                        decoration: const InputDecoration(
+                          labelText: 'Address',
+                          hintText: 'example.com or 192.168.0.10',
+                        ),
+                        autocorrect: false,
+                        validator: (v) => (v == null || v.trim().isEmpty)
+                            ? 'Required'
+                            : null,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextFormField(
+                        controller: _port,
+                        textInputAction: TextInputAction.next,
+                        decoration: const InputDecoration(labelText: 'Port'),
+                        keyboardType: TextInputType.number,
+                        validator: (v) {
+                          final n = int.tryParse(v?.trim() ?? '');
+                          if (n == null || n < 1 || n > 65535) return '1-65535';
+                          return null;
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _user,
+                  textInputAction: TextInputAction.next,
+                  decoration: const InputDecoration(
+                    labelText: 'Username (optional)',
+                    hintText: 'Defaults to the current user',
+                  ),
+                  autocorrect: false,
+                ),
+                const SizedBox(height: 20),
+                SegmentedButton<AuthMethod>(
+                  segments: const [
+                    ButtonSegment(
+                      value: AuthMethod.password,
+                      label: Text('Password'),
+                      icon: Icon(Icons.password),
+                    ),
+                    ButtonSegment(
+                      value: AuthMethod.sshKey,
+                      label: Text('SSH Key'),
+                      icon: Icon(Icons.key),
+                    ),
+                  ],
+                  selected: {_authMethod},
+                  onSelectionChanged: (s) =>
+                      setState(() => _authMethod = s.first),
+                ),
+                const SizedBox(height: 16),
+                if (_authMethod == AuthMethod.password)
+                  TextFormField(
+                    controller: _password,
+                    obscureText: _obscure,
+                    decoration: InputDecoration(
+                      labelText: 'Password (optional for 2FA / prompt login)',
+                      hintText: secretHint,
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscure ? Icons.visibility : Icons.visibility_off,
+                        ),
+                        onPressed: () => setState(() => _obscure = !_obscure),
+                      ),
+                    ),
+                  )
+                else ...[
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 8,
+                    children: [
+                      TextButton.icon(
+                        onPressed: _loadKeyFile,
+                        icon: const Icon(Icons.file_open_outlined),
+                        label: const Text('Load key file…'),
+                      ),
+                      TextButton.icon(
+                        onPressed: _generateKey,
+                        icon: const Icon(Icons.auto_awesome),
+                        label: const Text('Create a new key for me'),
+                      ),
+                    ],
+                  ),
+                  TextFormField(
+                    controller: _privateKey,
+                    decoration: InputDecoration(
+                      labelText: 'Private key (PEM)',
+                      hintText: secretHint ??
+                          '-----BEGIN OPENSSH PRIVATE KEY-----',
+                      alignLabelWithHint: true,
+                    ),
+                    minLines: 4,
+                    maxLines: 8,
                     validator: (v) {
-                      final n = int.tryParse(v?.trim() ?? '');
-                      if (n == null || n < 1 || n > 65535) return '1-65535';
+                      if (!keepSecret && (v == null || v.trim().isEmpty)) {
+                        return 'Paste a private key';
+                      }
                       return null;
                     },
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: _user,
-              decoration: const InputDecoration(
-                labelText: 'Username (optional)',
-                hintText: 'Defaults to the current user',
-              ),
-              autocorrect: false,
-            ),
-            const SizedBox(height: 12),
-            RawAutocomplete<String>(
-              textEditingController: _group,
-              focusNode: _groupFocus,
-              optionsBuilder: (value) {
-                final groups = ref.read(groupsProvider);
-                final q = value.text.trim().toLowerCase();
-                if (q.isEmpty) return groups;
-                return groups.where((g) => g.toLowerCase().contains(q));
-              },
-              fieldViewBuilder:
-                  (context, controller, focusNode, onFieldSubmitted) {
-                return TextFormField(
-                  controller: controller,
-                  focusNode: focusNode,
-                  decoration: const InputDecoration(
-                    labelText: 'Group (optional)',
-                    hintText: 'Leave empty for "$kDefaultGroup"',
-                    suffixIcon: Icon(Icons.arrow_drop_down),
-                  ),
-                  onFieldSubmitted: (_) => onFieldSubmitted(),
-                );
-              },
-              optionsViewBuilder: (context, onSelected, options) {
-                return Align(
-                  alignment: Alignment.topLeft,
-                  child: Material(
-                    elevation: 4,
-                    borderRadius: BorderRadius.circular(8),
-                    child: ConstrainedBox(
-                      constraints:
-                          const BoxConstraints(maxHeight: 220, maxWidth: 560),
-                      child: ListView(
-                        shrinkWrap: true,
-                        padding: EdgeInsets.zero,
-                        children: [
-                          for (final o in options)
-                            ListTile(
-                              dense: true,
-                              leading: const Icon(Icons.folder_outlined),
-                              title: Text(o),
-                              onTap: () => onSelected(o),
-                            ),
-                        ],
-                      ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _passphrase,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Passphrase (optional)',
                     ),
                   ),
-                );
-              },
-            ),
-            const SizedBox(height: 12),
-            _JumpHostField(
-              selfId: widget.existing?.id,
-              value: _jumpHostId,
-              onChanged: (id) => setState(() => _jumpHostId = id),
-            ),
-            const SizedBox(height: 12),
-            _ForwardsSection(
-              forwards: _forwards,
-              onAdd: () => _editForward(),
-              onEdit: _editForward,
-              onRemove: (i) =>
-                  setState(() => _forwards = [..._forwards]..removeAt(i)),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _startup,
-              minLines: 1,
-              maxLines: 4,
-              autocorrect: false,
-              enableSuggestions: false,
-              keyboardType: TextInputType.multiline,
-              style: const TextStyle(fontFamily: 'monospace'),
-              decoration: const InputDecoration(
-                labelText: 'Run after connecting (optional)',
-                hintText: 'cd /srv/app && git status',
-                helperText: 'Typed into the shell once it starts. With '
-                    '"Keep session alive" it runs only in a new session.',
-                helperMaxLines: 2,
-                prefixIcon: Icon(Icons.play_arrow_outlined),
-              ),
-            ),
-            const SizedBox(height: 4),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              secondary: const Icon(Icons.all_inclusive),
-              title: const Text('Keep session alive (tmux)'),
-              subtitle: const Text(
-                'Your shell keeps running on the server when the connection '
-                'drops or the tab closes; connecting again picks up where '
-                'you left off. Needs tmux on the server.',
-              ),
-              value: _persistent,
-              onChanged: (v) => setState(() => _persistent = v),
-            ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              secondary: Icon(
-                Icons.warning_amber_rounded,
-                color: _production ? kProductionRed : null,
-              ),
-              title: const Text('Production server'),
-              subtitle: const Text(
-                'Shown in red with a PROD label in the list, the tab and the '
-                'terminal, so you always know when a command counts.',
-              ),
-              value: _production,
-              onChanged: (v) => setState(() => _production = v),
-            ),
-            const SizedBox(height: 20),
-            SegmentedButton<AuthMethod>(
-              segments: const [
-                ButtonSegment(
-                  value: AuthMethod.password,
-                  label: Text('Password'),
-                  icon: Icon(Icons.password),
+                ],
+                const Divider(height: 32),
+                Text(
+                  'Advanced options',
+                  style: Theme.of(context).textTheme.titleSmall,
                 ),
-                ButtonSegment(
-                  value: AuthMethod.sshKey,
-                  label: Text('SSH Key'),
-                  icon: Icon(Icons.key),
+                const SizedBox(height: 12),
+                RawAutocomplete<String>(
+                  textEditingController: _group,
+                  focusNode: _groupFocus,
+                  optionsBuilder: (value) {
+                    final groups = ref.read(groupsProvider);
+                    final q = value.text.trim().toLowerCase();
+                    if (q.isEmpty) return groups;
+                    return groups.where((g) => g.toLowerCase().contains(q));
+                  },
+                  fieldViewBuilder:
+                      (context, controller, focusNode, onFieldSubmitted) {
+                    return TextFormField(
+                      controller: controller,
+                      focusNode: focusNode,
+                      decoration: const InputDecoration(
+                        labelText: 'Group (optional)',
+                        hintText: 'Leave empty for "$kDefaultGroup"',
+                        suffixIcon: Icon(Icons.arrow_drop_down),
+                      ),
+                      onFieldSubmitted: (_) => onFieldSubmitted(),
+                    );
+                  },
+                  optionsViewBuilder: (context, onSelected, options) {
+                    return Align(
+                      alignment: Alignment.topLeft,
+                      child: Material(
+                        elevation: 4,
+                        borderRadius: BorderRadius.circular(8),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            maxHeight: 220,
+                            maxWidth: 560,
+                          ),
+                          child: ListView(
+                            shrinkWrap: true,
+                            padding: EdgeInsets.zero,
+                            children: [
+                              for (final o in options)
+                                ListTile(
+                                  dense: true,
+                                  leading: const Icon(Icons.folder_outlined),
+                                  title: Text(o),
+                                  onTap: () => onSelected(o),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
                 ),
-              ],
-              selected: {_authMethod},
-              onSelectionChanged: (s) => setState(() => _authMethod = s.first),
-            ),
-            const SizedBox(height: 16),
-            if (_authMethod == AuthMethod.password)
-              TextFormField(
-                controller: _password,
-                obscureText: _obscure,
-                decoration: InputDecoration(
-                  labelText: 'Password',
-                  hintText: secretHint,
-                  suffixIcon: IconButton(
-                    icon: Icon(
-                        _obscure ? Icons.visibility : Icons.visibility_off),
-                    onPressed: () => setState(() => _obscure = !_obscure),
+                const SizedBox(height: 12),
+                _JumpHostField(
+                  selfId: widget.existing?.id,
+                  value: _jumpHostId,
+                  onChanged: (id) => setState(() => _jumpHostId = id),
+                ),
+                const SizedBox(height: 12),
+                _ForwardsSection(
+                  forwards: _forwards,
+                  onAdd: () => _editForward(),
+                  onEdit: _editForward,
+                  onRemove: (i) =>
+                      setState(() => _forwards = [..._forwards]..removeAt(i)),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _startup,
+                  minLines: 1,
+                  maxLines: 4,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  keyboardType: TextInputType.multiline,
+                  style: const TextStyle(fontFamily: 'monospace'),
+                  decoration: const InputDecoration(
+                    labelText: 'Run after connecting (optional)',
+                    hintText: 'cd /srv/app && git status',
+                    helperText: 'Typed into the shell once it starts. With '
+                        '"Keep session alive" it runs only in a new session.',
+                    helperMaxLines: 2,
+                    prefixIcon: Icon(Icons.play_arrow_outlined),
                   ),
                 ),
-                validator: (v) {
-                  if (!keepSecret && (v == null || v.isEmpty)) {
-                    return 'Enter a password';
-                  }
-                  return null;
-                },
-              )
-            else ...[
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  onPressed: _generateKey,
-                  icon: const Icon(Icons.auto_awesome),
-                  label: const Text('Create a new key for me'),
+                const SizedBox(height: 4),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  secondary: const Icon(Icons.all_inclusive),
+                  title: const Text('Keep session alive (tmux)'),
+                  subtitle: const Text(
+                    'Your shell keeps running on the server when the connection '
+                    'drops or the tab closes; connecting again picks up where '
+                    'you left off. Needs tmux on the server.',
+                  ),
+                  value: _persistent,
+                  onChanged: (v) => setState(() => _persistent = v),
                 ),
-              ),
-              TextFormField(
-                controller: _privateKey,
-                decoration: InputDecoration(
-                  labelText: 'Private key (PEM)',
-                  hintText: secretHint ??
-                      '-----BEGIN OPENSSH PRIVATE KEY-----',
-                  alignLabelWithHint: true,
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  secondary: Icon(
+                    Icons.warning_amber_rounded,
+                    color: _production ? kProductionRed : null,
+                  ),
+                  title: const Text('Production server'),
+                  subtitle: const Text(
+                    'Shown in red with a PROD label in the list, the tab and the '
+                    'terminal, so you always know when a command counts.',
+                  ),
+                  value: _production,
+                  onChanged: (v) => setState(() => _production = v),
                 ),
-                minLines: 4,
-                maxLines: 8,
-                validator: (v) {
-                  if (!keepSecret && (v == null || v.trim().isEmpty)) {
-                    return 'Paste a private key';
-                  }
-                  return null;
-                },
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _passphrase,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Passphrase (optional)',
+                const SizedBox(height: 24),
+                FilledButton.icon(
+                  onPressed: _saving ? null : _save,
+                  icon: _saving
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.save),
+                  label: Text(editing ? 'Save changes' : 'Add server'),
                 ),
-              ),
-            ],
-            const SizedBox(height: 24),
-            FilledButton.icon(
-              onPressed: _saving ? null : _save,
-              icon: _saving
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.save),
-              label: Text(editing ? 'Save changes' : 'Add server'),
-            ),
-          ],
+              ],
+            );
+          },
         ),
       ),
     );

@@ -57,24 +57,32 @@ List<SearchMatch> findInBuffer(
     var last = row;
     while (true) {
       final line = lines[last];
-      for (var x = 0; x < line.length; x++) {
+      final hasWrappedNext =
+          last + 1 < lines.length && lines[last + 1].isWrapped;
+      final endCol =
+          hasWrappedNext ? line.length : line.getTrimmedLength(line.length);
+      for (var x = 0; x < endCol && x < line.length; x++) {
         final code = line.getCodePoint(x);
-        if (code == 0) continue; // Blank, or the tail of a wide character.
-        var char = String.fromCharCode(code);
+        final width = line.getWidth(x);
+        // Empty cell (tab jump, cursor move, erased cell) -> visual space.
+        var char = code == 0 ? ' ' : String.fromCharCode(code);
         if (!caseSensitive) {
           final lower = char.toLowerCase();
           // Keep the cell map one-to-one with the text.
           if (lower.length == char.length) char = lower;
         }
-        final width = line.getWidth(x);
+        final span = width < 1 ? 1 : width;
         for (var i = 0; i < char.length; i++) {
           cellRow.add(last);
           cellCol.add(x);
-          cellEnd.add(x + (width < 1 ? 1 : width));
+          cellEnd.add(x + span);
         }
         text.write(char);
+        // Skip the trailing placeholder cell of a wide (2-column) character so
+        // it is not misread as an extra space.
+        if (width == 2) x++;
       }
-      if (last + 1 < lines.length && lines[last + 1].isWrapped) {
+      if (hasWrappedNext) {
         last++;
       } else {
         break;

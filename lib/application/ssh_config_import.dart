@@ -68,17 +68,42 @@ JumpTarget? resolveProxyJump(
     text = text.substring(at + 1);
   }
   var port = 22;
-  final colon = text.lastIndexOf(':');
-  if (colon > 0 && !text.contains(']')) {
-    final p = int.tryParse(text.substring(colon + 1));
-    if (p == null || p < 1 || p > 65535) {
-      return UnsupportedJump('an unreadable address ($raw)');
+  String host;
+  if (text.startsWith('[')) {
+    final close = text.indexOf(']');
+    if (close < 0) return UnsupportedJump('an unreadable address ($raw)');
+    host = text.substring(1, close);
+    final rest = text.substring(close + 1);
+    if (rest.isNotEmpty) {
+      if (!rest.startsWith(':')) {
+        return UnsupportedJump('an unreadable address ($raw)');
+      }
+      final p = int.tryParse(rest.substring(1));
+      if (p == null || p < 1 || p > 65535) {
+        return UnsupportedJump('an unreadable address ($raw)');
+      }
+      port = p;
     }
-    port = p;
-    text = text.substring(0, colon);
+  } else {
+    final firstColon = text.indexOf(':');
+    final lastColon = text.lastIndexOf(':');
+    if (firstColon > 0 && firstColon == lastColon) {
+      // Single colon -> host:port (multiple colons mean a bare IPv6 address).
+      final p = int.tryParse(text.substring(lastColon + 1));
+      if (p == null || p < 1 || p > 65535) {
+        return UnsupportedJump('an unreadable address ($raw)');
+      }
+      port = p;
+      host = text.substring(0, lastColon);
+    } else if (firstColon == 0 && lastColon == 0) {
+      return UnsupportedJump('an unreadable address ($raw)');
+    } else {
+      host = text;
+    }
   }
-  final host = text.replaceAll('[', '').replaceAll(']', '');
-  if (host.isEmpty) return UnsupportedJump('an unreadable address ($raw)');
+  if (host.isEmpty || host.contains('[') || host.contains(']')) {
+    return UnsupportedJump('an unreadable address ($raw)');
+  }
 
   bool sameUser(String u) =>
       user.isEmpty || u.toLowerCase() == user.toLowerCase();

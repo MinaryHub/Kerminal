@@ -66,4 +66,52 @@ void main() {
     addTearDown(c.dispose);
     expect(c.read(snippetsProvider), isEmpty);
   });
+
+  test('replace deduplicates when edited to match another saved command',
+      () async {
+    final c = await _container();
+    addTearDown(c.dispose);
+    final n = c.read(snippetsProvider.notifier);
+    await n.add('cmd-1', label: 'First');
+    await n.add('cmd-2', label: 'Second'); // ['cmd-2', 'cmd-1']
+    await n.replace(0, 'cmd-1', label: 'Merged');
+    expect(c.read(snippetsProvider), ['cmd-1']);
+    expect(n.labelFor('cmd-1'), 'Merged');
+  });
+
+  test('extracts and fills {{var}} and {{var=default}} placeholders', () {
+    const tpl =
+        'docker logs -f --tail {{lines=100}} {{service}} && echo {{service}}';
+    final vars = extractSnippetVariables(tpl);
+    expect(vars.map((v) => (v.name, v.defaultValue)).toList(), [
+      ('lines', '100'),
+      ('service', ''),
+    ]);
+    expect(
+      fillSnippetVariables(tpl, {'service': 'api'}),
+      'docker logs -f --tail 100 api && echo api',
+    );
+    expect(
+      fillSnippetVariables(tpl, {'lines': '50', 'service': 'web'}),
+      'docker logs -f --tail 50 web && echo web',
+    );
+  });
+
+  test('exportJson and importJson round-trip commands and labels', () async {
+    final src = await _container();
+    addTearDown(src.dispose);
+    final srcN = src.read(snippetsProvider.notifier);
+    await srcN.add('systemctl status nginx', label: 'Nginx status');
+    await srcN.add('df -h');
+    final exported = srcN.exportJson();
+
+    final dst = await _container();
+    addTearDown(dst.dispose);
+    final dstN = dst.read(snippetsProvider.notifier);
+    await dstN.add('df -h');
+    final added = await dstN.importJson(exported);
+    expect(added, 1);
+    expect(dst.read(snippetsProvider), ['df -h', 'systemctl status nginx']);
+    expect(dstN.labelFor('systemctl status nginx'), 'Nginx status');
+  });
 }

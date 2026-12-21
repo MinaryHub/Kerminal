@@ -39,12 +39,18 @@ final hostServiceProvider = Provider<HostService>(
 );
 
 /// Per-host share info (owned/shared-in/shared-out), rebuilt on each reconcile.
-/// Drives the host-list labels. Empty until the first sync of a session.
+/// Drives the host-list labels. Resets automatically whenever cloud sync is
+/// signed out or locked so stale share state never leaks across sessions.
 class ShareInfoNotifier extends Notifier<Map<String, HostShareInfo>> {
   @override
-  Map<String, HostShareInfo> build() => const {};
+  Map<String, HostShareInfo> build() {
+    ref.watch(hostSyncServiceProvider);
+    return const {};
+  }
 
   void set(Map<String, HostShareInfo> value) => state = value;
+
+  void put(String hostId, HostShareInfo info) => state = {...state, hostId: info};
 }
 
 final shareInfoProvider =
@@ -53,12 +59,18 @@ final shareInfoProvider =
     );
 
 /// Share invitations addressed to me that I haven't accepted yet. Refreshed on
-/// each reconcile; drives the invitation messages on the host list.
+/// each reconcile; resets on sign-out/lock.
 class InvitationsNotifier extends Notifier<List<HostInvitation>> {
   @override
-  List<HostInvitation> build() => const [];
+  List<HostInvitation> build() {
+    ref.watch(hostSyncServiceProvider);
+    return const [];
+  }
 
   void set(List<HostInvitation> value) => state = value;
+
+  void removeByHostId(String hostId) =>
+      state = [for (final i in state) if (i.hostId != hostId) i];
 }
 
 final pendingInvitationsProvider =
@@ -66,8 +78,8 @@ final pendingInvitationsProvider =
       InvitationsNotifier.new,
     );
 
-/// The last sync outcome, so a failure is visible instead of silent. Null means
-/// "not attempted yet".
+/// The last sync outcome, so a failure is visible instead of silent. Resets on
+/// sign-out/lock.
 class SyncStatus {
   const SyncStatus({this.error, this.undecryptableCount = 0});
 
@@ -82,13 +94,37 @@ class SyncStatus {
 
 class SyncStatusNotifier extends Notifier<SyncStatus> {
   @override
-  SyncStatus build() => const SyncStatus();
+  SyncStatus build() {
+    ref.watch(hostSyncServiceProvider);
+    return const SyncStatus();
+  }
 
   void set(SyncStatus value) => state = value;
 }
 
 final syncStatusProvider =
     NotifierProvider<SyncStatusNotifier, SyncStatus>(SyncStatusNotifier.new);
+
+/// Runs a full cloud reconcile pass (pulling remote updates, pushing any
+/// unsynced local hosts, and refreshing share badges, invitations, and sync
+/// health). No-op returning null when cloud sync is unavailable or locked.
+Future<SyncResult?> runSyncPass(WidgetRef ref) async {
+  final sync = ref.read(hostSyncServiceProvider);
+  if (sync == null) return null;
+  try {
+    final result = await sync.reconcile();
+    final invitations = await sync.pendingInvitations();
+    ref.read(shareInfoProvider.notifier).set(result.shareInfo);
+    ref.read(pendingInvitationsProvider.notifier).set(invitations);
+    ref.read(syncStatusProvider.notifier).set(
+          SyncStatus(undecryptableCount: result.undecryptableHostIds.length),
+        );
+    return result;
+  } catch (e) {
+    ref.read(syncStatusProvider.notifier).set(SyncStatus(error: '$e'));
+    rethrow;
+  }
+}
 
 /// Keeps sync live: subscribes to realtime changes while signed in + unlocked,
 /// refreshing local hosts and share labels on any event. Watch it from a
@@ -116,10 +152,9 @@ final syncRealtimeProvider = Provider<void>((ref) {
         pending = false;
         try {
           final result = await sync.reconcile();
+          final invitations = await sync.pendingInvitations();
           ref.read(shareInfoProvider.notifier).set(result.shareInfo);
-          ref
-              .read(pendingInvitationsProvider.notifier)
-              .set(await sync.pendingInvitations());
+          ref.read(pendingInvitationsProvider.notifier).set(invitations);
           ref.read(syncStatusProvider.notifier).set(
                 SyncStatus(
                   undecryptableCount: result.undecryptableHostIds.length,

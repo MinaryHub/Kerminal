@@ -16,8 +16,11 @@ const osc52MaxBytes = 1024 * 1024;
 /// (empty data); oversized or malformed data.
 String? decodeOsc52(List<String> args) {
   if (args.length < 2) return null;
-  final data = args[1].trim();
-  if (data.isEmpty || data == '?') return null;
+  final trimmed = args[1].trim();
+  if (trimmed.isEmpty || trimmed == '?') return null;
+  // Tools such as GNU `base64` wrap output at 76 columns with newlines.
+  final data = trimmed.replaceAll(RegExp(r'\s+'), '');
+  if (data.isEmpty) return null;
   // Base64 is 4 characters for every 3 bytes.
   if (data.length > osc52MaxBytes * 4 ~/ 3 + 4) return null;
   try {

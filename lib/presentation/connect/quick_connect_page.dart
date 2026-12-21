@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -53,6 +56,27 @@ class _QuickConnectPageState extends ConsumerState<QuickConnectPage> {
     super.dispose();
   }
 
+  Future<void> _loadKeyFile() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final file = await openFile();
+      if (file == null || !mounted) return;
+      final text = await file.readAsString();
+      if (!mounted) return;
+      setState(() => _privateKey.text = text);
+      messenger.showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text('Loaded private key from ${file.name}'),
+        ),
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not read key file: $e')),
+      );
+    }
+  }
+
   void _submit() {
     if (!_formKey.currentState!.validate()) return;
 
@@ -81,120 +105,145 @@ class _QuickConnectPageState extends ConsumerState<QuickConnectPage> {
       appBar: AppBar(title: const Text('Connect without saving')),
       body: Form(
         key: _formKey,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            // Say up front how this differs from adding a server, so the user
-            // isn't surprised when the details are gone next time.
-            Text(
-              'A one-off session. Nothing is saved — to keep these details for '
-              'next time, add the server instead.',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 16),
-            Row(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final hPad = math.max(16.0, (constraints.maxWidth - 680) / 2);
+            return ListView(
+              padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 24),
               children: [
-                Expanded(
-                  flex: 3,
-                  child: TextFormField(
-                    controller: _host,
-                    decoration: const InputDecoration(
-                      labelText: 'Address',
-                      hintText: 'example.com or 192.168.0.10',
+                // Say up front how this differs from adding a server, so the user
+                // isn't surprised when the details are gone next time.
+                Text(
+                  'A one-off session. Nothing is saved — to keep these details for '
+                  'next time, add the server instead.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: TextFormField(
+                        controller: _host,
+                        textInputAction: TextInputAction.next,
+                        decoration: const InputDecoration(
+                          labelText: 'Address',
+                          hintText: 'example.com or 192.168.0.10',
+                        ),
+                        autocorrect: false,
+                        validator: (v) => (v == null || v.trim().isEmpty)
+                            ? 'Required'
+                            : null,
+                      ),
                     ),
-                    autocorrect: false,
-                    validator: (v) =>
-                        (v == null || v.trim().isEmpty) ? 'Required' : null,
-                  ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextFormField(
+                        controller: _port,
+                        textInputAction: TextInputAction.next,
+                        decoration: const InputDecoration(labelText: 'Port'),
+                        keyboardType: TextInputType.number,
+                        validator: (v) {
+                          final n = int.tryParse(v?.trim() ?? '');
+                          if (n == null || n < 1 || n > 65535) return '1-65535';
+                          return null;
+                        },
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: TextFormField(
-                    controller: _port,
-                    decoration: const InputDecoration(labelText: 'Port'),
-                    keyboardType: TextInputType.number,
-                    validator: (v) {
-                      final n = int.tryParse(v?.trim() ?? '');
-                      if (n == null || n < 1 || n > 65535) return '1-65535';
-                      return null;
-                    },
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _user,
+                  textInputAction: TextInputAction.next,
+                  decoration: const InputDecoration(
+                    labelText: 'Username (optional)',
+                    hintText: 'Defaults to the current user',
                   ),
+                  autocorrect: false,
+                ),
+                const SizedBox(height: 20),
+                SegmentedButton<SshAuthKind>(
+                  segments: const [
+                    ButtonSegment(
+                      value: SshAuthKind.password,
+                      label: Text('Password'),
+                      icon: Icon(Icons.password),
+                    ),
+                    ButtonSegment(
+                      value: SshAuthKind.key,
+                      label: Text('SSH Key'),
+                      icon: Icon(Icons.key),
+                    ),
+                  ],
+                  selected: {_authKind},
+                  onSelectionChanged: (s) =>
+                      setState(() => _authKind = s.first),
+                ),
+                const SizedBox(height: 16),
+                if (_authKind == SshAuthKind.password)
+                  TextFormField(
+                    controller: _password,
+                    obscureText: _obscurePassword,
+                    textInputAction: TextInputAction.done,
+                    onFieldSubmitted: (_) => _submit(),
+                    decoration: InputDecoration(
+                      labelText: 'Password',
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscurePassword
+                              ? Icons.visibility
+                              : Icons.visibility_off,
+                        ),
+                        onPressed: () => setState(
+                          () => _obscurePassword = !_obscurePassword,
+                        ),
+                      ),
+                    ),
+                  )
+                else ...[
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      onPressed: _loadKeyFile,
+                      icon: const Icon(Icons.file_open_outlined),
+                      label: const Text('Load key file…'),
+                    ),
+                  ),
+                  TextFormField(
+                    controller: _privateKey,
+                    decoration: const InputDecoration(
+                      labelText: 'Private key (PEM)',
+                      hintText: '-----BEGIN OPENSSH PRIVATE KEY-----',
+                      alignLabelWithHint: true,
+                    ),
+                    minLines: 4,
+                    maxLines: 8,
+                    validator: (v) => (_authKind == SshAuthKind.key &&
+                            (v == null || v.trim().isEmpty))
+                        ? 'Paste a private key'
+                        : null,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _passphrase,
+                    obscureText: true,
+                    textInputAction: TextInputAction.done,
+                    onFieldSubmitted: (_) => _submit(),
+                    decoration: const InputDecoration(
+                      labelText: 'Passphrase (optional)',
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 24),
+                FilledButton.icon(
+                  onPressed: _submit,
+                  icon: const Icon(Icons.terminal),
+                  label: const Text('Connect now'),
                 ),
               ],
-            ),
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: _user,
-              decoration: const InputDecoration(
-                labelText: 'Username (optional)',
-                hintText: 'Defaults to the current user',
-              ),
-              autocorrect: false,
-            ),
-            const SizedBox(height: 20),
-            SegmentedButton<SshAuthKind>(
-              segments: const [
-                ButtonSegment(
-                  value: SshAuthKind.password,
-                  label: Text('Password'),
-                  icon: Icon(Icons.password),
-                ),
-                ButtonSegment(
-                  value: SshAuthKind.key,
-                  label: Text('SSH Key'),
-                  icon: Icon(Icons.key),
-                ),
-              ],
-              selected: {_authKind},
-              onSelectionChanged: (s) => setState(() => _authKind = s.first),
-            ),
-            const SizedBox(height: 16),
-            if (_authKind == SshAuthKind.password)
-              TextFormField(
-                controller: _password,
-                obscureText: _obscurePassword,
-                decoration: InputDecoration(
-                  labelText: 'Password',
-                  suffixIcon: IconButton(
-                    icon: Icon(_obscurePassword
-                        ? Icons.visibility
-                        : Icons.visibility_off),
-                    onPressed: () =>
-                        setState(() => _obscurePassword = !_obscurePassword),
-                  ),
-                ),
-              )
-            else ...[
-              TextFormField(
-                controller: _privateKey,
-                decoration: const InputDecoration(
-                  labelText: 'Private key (PEM)',
-                  hintText: '-----BEGIN OPENSSH PRIVATE KEY-----',
-                  alignLabelWithHint: true,
-                ),
-                minLines: 4,
-                maxLines: 8,
-                validator: (v) => (_authKind == SshAuthKind.key &&
-                        (v == null || v.trim().isEmpty))
-                    ? 'Paste a private key'
-                    : null,
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _passphrase,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Passphrase (optional)',
-                ),
-              ),
-            ],
-            const SizedBox(height: 24),
-            FilledButton.icon(
-              onPressed: _submit,
-              icon: const Icon(Icons.terminal),
-              label: const Text('Connect now'),
-            ),
-          ],
+            );
+          },
         ),
       ),
     );

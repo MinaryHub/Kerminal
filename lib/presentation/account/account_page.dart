@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -14,19 +16,24 @@ class AccountPage extends ConsumerWidget {
     final state = ref.watch(accountControllerProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('Account & Sync')),
-      body: Padding(
-        padding: const EdgeInsets.all(16),
-        child: state.when(
-          loading: () => const Center(child: CircularProgressIndicator()),
-          error: (e, _) => Center(child: Text('$e')),
-          data: (account) => switch (account) {
-            AccountCloudDisabled() => const _CloudDisabledView(),
-            AccountSignedOut() => const _AuthForm(),
-            AccountLocked(:final email) => _UnlockView(email: email),
-            AccountUnlocked(:final identity) =>
-              _SignedInView(email: identity.email),
-          },
-        ),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final hPad = math.max(16.0, (constraints.maxWidth - 680) / 2);
+          return Padding(
+            padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 16),
+            child: state.when(
+              loading: () => const Center(child: CircularProgressIndicator()),
+              error: (e, _) => Center(child: Text('$e')),
+              data: (account) => switch (account) {
+                AccountCloudDisabled() => const _CloudDisabledView(),
+                AccountSignedOut() => const _AuthForm(),
+                AccountLocked(:final email) => _UnlockView(email: email),
+                AccountUnlocked(:final identity) =>
+                  _SignedInView(email: identity.email),
+              },
+            ),
+          );
+        },
       ),
     );
   }
@@ -116,6 +123,7 @@ class _AuthFormState extends ConsumerState<_AuthForm> {
         TextField(
           controller: _email,
           keyboardType: TextInputType.emailAddress,
+          textInputAction: TextInputAction.next,
           autocorrect: false,
           decoration: const InputDecoration(labelText: 'Email'),
         ),
@@ -123,6 +131,8 @@ class _AuthFormState extends ConsumerState<_AuthForm> {
         TextField(
           controller: _password,
           obscureText: true,
+          textInputAction: _signUp ? TextInputAction.next : TextInputAction.done,
+          onSubmitted: _signUp ? null : (_) => _submit(),
           decoration: const InputDecoration(
             labelText: 'Account password',
             helperText: 'For signing in',
@@ -133,6 +143,8 @@ class _AuthFormState extends ConsumerState<_AuthForm> {
           TextField(
             controller: _passphrase,
             obscureText: true,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _submit(),
             decoration: const InputDecoration(
               labelText: 'Encryption passphrase',
               helperText: 'A second, separate secret that encrypts your servers '
@@ -303,8 +315,8 @@ class _SignedInView extends ConsumerWidget {
               const SnackBar(content: Text('Syncing…')),
             );
             try {
-              final result = await sync.reconcile();
-              ref.read(shareInfoProvider.notifier).set(result.shareInfo);
+              final result = await runSyncPass(ref);
+              if (result == null) return;
               final skipped = result.undecryptableHostIds.length;
               messenger.showSnackBar(
                 SnackBar(

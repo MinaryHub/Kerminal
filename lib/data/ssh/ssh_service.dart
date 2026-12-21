@@ -65,6 +65,7 @@ class SshSession {
     required SshConnectionRequest request,
     HostKeyVerifier? verifyHostKey,
     SshUserInfoResponder? respondToPrompts,
+    bool bindTerminalInput = true,
     Duration timeout = const Duration(seconds: 15),
     // How long the server may go without progress during key exchange and
     // login. Time spent waiting for the user (host-key or 2FA dialogs) is not
@@ -116,6 +117,8 @@ class SshSession {
       rethrow;
     }
 
+    final sshSession = SshSession._(client, session);
+
     // `exit` ends the shell channel, but OpenSSH keeps the connection itself
     // open, so without this the tab would stay "connected" to nothing.
     // ignore(): a channel error must not surface as an unhandled exception.
@@ -133,17 +136,54 @@ class SshSession {
     session.stderr
         .cast<List<int>>()
         .transform(const Utf8Decoder(allowMalformed: true))
-        .listen(terminal.write);
+        .listen((text) {
+      if (!firstOutput.isCompleted) firstOutput.complete();
+      terminal.write(text);
+    });
 
-    // Terminal input -> SSH.
-    terminal.onOutput = (data) => session.write(utf8.encode(data));
-    terminal.onResize = (w, h, pw, ph) => session.resizeTerminal(w, h, pw, ph);
+    // Terminal input -> SSH (when not multiplexed by SshTerminalController).
+    if (bindTerminalInput) {
+      void onOut(String data) => sshSession.writeInput(data);
+      void onRes(int w, int h, int pw, int ph) =>
+          sshSession.resize(w, h, pw, ph);
+      terminal.onOutput = onOut;
+      terminal.onResize = onRes;
+      session.done.whenComplete(() {
+        if (identical(terminal.onOutput, onOut)) terminal.onOutput = null;
+        if (identical(terminal.onResize, onRes)) terminal.onResize = null;
+      }).ignore();
+    }
 
     if (startup != null) {
       _typeWhenReady(session, startup, firstOutput.future).ignore();
     }
 
-    return SshSession._(client, session);
+    return sshSession;
+  }
+
+  /// Sends terminal input to the remote shell if the connection is still open.
+  void writeInput(String data) {
+    if (_client.isClosed) return;
+    try {
+      _session.write(utf8.encode(data));
+    } catch (_) {
+      // Channel closed concurrently.
+    }
+  }
+
+  /// Informs the remote PTY of a window size change if still connected.
+  void resize(int width, int height, int pixelWidth, int pixelHeight) {
+    if (_client.isClosed || width <= 0 || height <= 0) return;
+    try {
+      _session.resizeTerminal(
+        width,
+        height,
+        pixelWidth < 0 ? 0 : pixelWidth,
+        pixelHeight < 0 ? 0 : pixelHeight,
+      );
+    } catch (_) {
+      // Channel closed concurrently.
+    }
   }
 
   /// Types [keys] once the shell has started talking (its prompt), or after

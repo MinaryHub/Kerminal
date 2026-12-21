@@ -68,9 +68,84 @@ class _Signal extends ChangeNotifier {
 class SshTerminalController extends ChangeNotifier {
   SshTerminalController() {
     terminal.onPrivateOSC = _onPrivateOsc;
+    terminal.onOutput = _handleTerminalOutput;
+    terminal.onResize = _handleTerminalResize;
   }
 
   final Terminal terminal = Terminal(maxLines: 10000);
+
+  /// Whether pressing Enter in the disconnected terminal should trigger a
+  /// reconnect. Routed through [_handleTerminalOutput] so [terminal.onOutput]
+  /// is never overwritten across reconnects (keeping toolbar modifiers intact).
+  bool _reconnectOnEnter = false;
+
+  void _handleTerminalOutput(String data) {
+    if (_disposed) return;
+    final session = _session;
+    if (session != null && isConnected) {
+      session.writeInput(data);
+      return;
+    }
+    if (_reconnectOnEnter && (data.contains('\r') || data.contains('\n'))) {
+      _reconnectOnEnter = false;
+      reconnect();
+    }
+  }
+
+  Timer? _resizeDebounce;
+  (int, int, int, int)? _pendingResize;
+  (int, int, int, int)? _lastSentResize;
+
+  void _handleTerminalResize(int w, int h, int pw, int ph) {
+    if (_disposed || w <= 0 || h <= 0) return;
+    final session = _session;
+    if (session == null || !isConnected) return;
+    final next = (w, h, pw, ph);
+    if (next == _lastSentResize) return;
+    _pendingResize = next;
+    _resizeDebounce?.cancel();
+    _resizeDebounce = Timer(const Duration(milliseconds: 80), () {
+      _resizeDebounce = null;
+      if (_disposed) return;
+      final pending = _pendingResize;
+      final live = _session;
+      if (pending == null || live == null || !isConnected) return;
+      _pendingResize = null;
+      _lastSentResize = pending;
+      live.resize(pending.$1, pending.$2, pending.$3, pending.$4);
+    });
+  }
+
+  /// Extracts the entire scrollback and visible terminal text as plain lines
+  /// (joining soft-wrapped rows), suitable for saving session output to a file.
+  String exportScrollback() {
+    final lines = terminal.buffer.lines;
+    final out = StringBuffer();
+    var lastNonEmpty = -1;
+    for (var i = lines.length - 1; i >= 0; i--) {
+      if (lines[i].getTrimmedLength(lines[i].length) > 0 ||
+          lines[i].isWrapped) {
+        lastNonEmpty = i;
+        break;
+      }
+    }
+    if (lastNonEmpty < 0) return '';
+    for (var row = 0; row <= lastNonEmpty; row++) {
+      final line = lines[row];
+      final hasWrappedNext =
+          row + 1 <= lastNonEmpty && lines[row + 1].isWrapped;
+      final endCol =
+          hasWrappedNext ? line.length : line.getTrimmedLength(line.length);
+      for (var x = 0; x < endCol && x < line.length; x++) {
+        final code = line.getCodePoint(x);
+        final width = line.getWidth(x);
+        out.write(code == 0 ? ' ' : String.fromCharCode(code));
+        if (width == 2) x++;
+      }
+      if (!hasWrappedNext) out.writeln();
+    }
+    return out.toString();
+  }
 
   // ---- Port forwards ------------------------------------------------------
 
@@ -400,6 +475,7 @@ class SshTerminalController extends ChangeNotifier {
 
     _errorMessage = null;
     _shellExited = false;
+    _reconnectOnEnter = false;
     _setStatus(SshConnectionStatus.connecting);
     terminal.write('Connecting to ${request.host}:${request.port} ...\r\n');
 
@@ -409,6 +485,7 @@ class SshTerminalController extends ChangeNotifier {
         request: request,
         verifyHostKey: _verifyHostKey,
         respondToPrompts: _respondToPrompts,
+        bindTerminalInput: false,
       );
       if (_disposed || generation != _generation) {
         session.close();
@@ -467,17 +544,17 @@ class SshTerminalController extends ChangeNotifier {
   /// away on a phone with the keyboard up.
   void _offerEnterToReconnect() {
     terminal.write('Press Enter to reconnect.\r\n');
-    terminal.onOutput = (data) {
-      if (data.contains('\r') || data.contains('\n')) {
-        terminal.onOutput = null;
-        reconnect();
-      }
-    };
+    _reconnectOnEnter = true;
   }
 
   /// Closes the live link and invalidates its callbacks.
   void _teardown() {
     _generation++;
+    _reconnectOnEnter = false;
+    _resizeDebounce?.cancel();
+    _resizeDebounce = null;
+    _pendingResize = null;
+    _lastSentResize = null;
     _stopForwards();
     final session = _session;
     _session = null;
@@ -505,6 +582,10 @@ class SshTerminalController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _cancelRetry();
+    _resizeDebounce?.cancel();
+    _resizeDebounce = null;
+    _pendingResize = null;
+    _lastSentResize = null;
     _teardown();
     _forwardsSignal.dispose();
     super.dispose();

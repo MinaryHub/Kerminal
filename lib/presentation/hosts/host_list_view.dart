@@ -1,4 +1,7 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -21,19 +24,25 @@ import 'share_host_sheet.dart';
 /// The searchable, grouped host list. Reused both as the main screen body
 /// (full page) and as the collapsible sidebar on the terminal workspace.
 ///
-/// Tapping a host connects it (opens a session). When [navigateAfterConnect] is
-/// true the caller is taken to the terminal route; otherwise [onConnected] is
-/// invoked (used by the sidebar, which is already on the terminal screen).
+/// Tapping a host switches to its existing open tab if present, or opens a new
+/// session. When [navigateAfterConnect] is true the caller is taken to the
+/// terminal route; otherwise [onConnected] / [onSelectSession] is invoked.
 class HostListView extends ConsumerStatefulWidget {
   const HostListView({
     super.key,
     this.navigateAfterConnect = true,
     this.onConnected,
+    this.onSelectSession,
     this.searchFocusNode,
   });
 
   final bool navigateAfterConnect;
   final VoidCallback? onConnected;
+
+  /// Called with the session index when tapping a host that already has an open
+  /// tab (used by the terminal sidebar/drawer). When null, falls back to
+  /// [activeSessionIdProvider] + routing to `/terminal`.
+  final ValueChanged<int>? onSelectSession;
 
   /// Focus for the search box, so the terminal workspace can jump to it
   /// (⌘T / Ctrl+Shift+T) to pick the next server from the keyboard.
@@ -43,9 +52,68 @@ class HostListView extends ConsumerStatefulWidget {
   ConsumerState<HostListView> createState() => _HostListViewState();
 }
 
+sealed class _HostListItem {
+  const _HostListItem();
+}
+
+class _TypedAddressItem extends _HostListItem {
+  const _TypedAddressItem(this.address);
+  final ParsedAddress address;
+}
+
+class _SectionHeaderItem extends _HostListItem {
+  const _SectionHeaderItem(this.icon, this.title);
+  final IconData icon;
+  final String title;
+}
+
+class _DividerItem extends _HostListItem {
+  const _DividerItem();
+}
+
+class _GroupHeaderItem extends _HostListItem {
+  const _GroupHeaderItem({
+    required this.name,
+    required this.hosts,
+    required this.collapsed,
+    required this.canShareGroup,
+  });
+  final String name;
+  final List<Host> hosts;
+  final bool collapsed;
+  final bool canShareGroup;
+}
+
+class _HostRowItem extends _HostListItem {
+  const _HostRowItem({required this.host, required this.navIndex});
+  final Host host;
+  final int navIndex;
+}
+
 class _HostListViewState extends ConsumerState<HostListView> {
+  final _searchController = TextEditingController();
   String _query = '';
+  int _highlightedIndex = -1;
   final Set<String> _collapsed = {};
+
+  // Memoization cache for filtered & grouped host list.
+  List<Host>? _cachedSource;
+  String _cachedQuery = '';
+  Map<String, List<Host>> _cachedGrouped = const {};
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  void _clearSearch() {
+    _searchController.clear();
+    setState(() {
+      _query = '';
+      _highlightedIndex = -1;
+    });
+  }
 
   Future<void> _connect(Host host) async {
     final messenger = ScaffoldMessenger.of(context);
@@ -62,6 +130,7 @@ class _HostListViewState extends ConsumerState<HostListView> {
           );
       // Best effort: a failed write must not block the connection.
       ref.read(recentHostsProvider.notifier).markUsed(host.id).ignore();
+      if (_query.isNotEmpty && mounted) _clearSearch();
       if (widget.navigateAfterConnect) {
         router.goNamed('terminal');
       } else {
@@ -70,6 +139,26 @@ class _HostListViewState extends ConsumerState<HostListView> {
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text('Cannot connect: $e')));
     }
+  }
+
+  void _activateHost(Host host, {bool forceNewTab = false}) {
+    if (!forceNewTab) {
+      final sessions = ref.read(sessionsProvider);
+      final existingIdx = sessions.indexWhere((s) => s.request.hostId == host.id);
+      if (existingIdx >= 0) {
+        if (_query.isNotEmpty) _clearSearch();
+        if (widget.onSelectSession != null) {
+          widget.onSelectSession!(existingIdx);
+        } else if (widget.navigateAfterConnect) {
+          ref
+              .read(activeSessionIdProvider.notifier)
+              .set(sessions[existingIdx].id);
+          GoRouter.of(context).goNamed('terminal');
+        }
+        return;
+      }
+    }
+    _connect(host);
   }
 
   /// Opens the quick-connect form filled in from an address typed into the
@@ -89,19 +178,64 @@ class _HostListViewState extends ConsumerState<HostListView> {
     );
   }
 
-  /// Enter in the search box: an address opens the quick-connect form; a
-  /// search that has narrowed to exactly one server connects to it, so ⌘T,
-  /// a few letters and Enter opens a tab without touching the mouse. Several
-  /// matches are ambiguous and do nothing.
+  List<Host> _visibleHostsInOrder(List<Host> hosts) {
+    final grouped = _grouped(hosts);
+    final result = <Host>[];
+    for (final entry in grouped.entries) {
+      if (!_collapsed.contains(entry.key)) {
+        result.addAll(entry.value);
+      }
+    }
+    return result;
+  }
+
+  KeyEventResult _onSearchKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (_query.isNotEmpty || _highlightedIndex >= 0) {
+        _clearSearch();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowDown ||
+        event.logicalKey == LogicalKeyboardKey.arrowUp) {
+      final hosts = ref.read(hostsProvider).asData?.value ?? const <Host>[];
+      final visible = _visibleHostsInOrder(hosts);
+      if (visible.isEmpty) return KeyEventResult.ignored;
+      final step = event.logicalKey == LogicalKeyboardKey.arrowDown ? 1 : -1;
+      setState(() {
+        if (_highlightedIndex < 0) {
+          _highlightedIndex = step > 0 ? 0 : visible.length - 1;
+        } else {
+          _highlightedIndex = (_highlightedIndex + step) % visible.length;
+          if (_highlightedIndex < 0) _highlightedIndex += visible.length;
+        }
+      });
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// Enter in the search box: an address opens the quick-connect form; an
+  /// arrow-highlighted item connects to it; a search narrowed to exactly one
+  /// server connects to it without touching the mouse.
   void _submitSearch() {
     if (parseAddress(_query) != null) {
       _connectTyped();
       return;
     }
-    if (_query.trim().isEmpty) return;
-    final hosts = ref.read(hostsProvider).value ?? const <Host>[];
-    final matches = _grouped(hosts).values.expand((g) => g).toList();
-    if (matches.length == 1) _connect(matches.single);
+    final hosts = ref.read(hostsProvider).asData?.value ?? const <Host>[];
+    final matches = _visibleHostsInOrder(hosts);
+    if (_highlightedIndex >= 0 && _highlightedIndex < matches.length) {
+      _activateHost(matches[_highlightedIndex]);
+      return;
+    }
+    if (_query.trim().isNotEmpty && matches.length == 1) {
+      _activateHost(matches.single);
+    }
   }
 
   Future<void> _confirmDelete(Host host) async {
@@ -154,9 +288,17 @@ class _HostListViewState extends ConsumerState<HostListView> {
     if (sync == null) return;
     try {
       await sync.acceptInvitation(invite.hostId);
+      ref
+          .read(pendingInvitationsProvider.notifier)
+          .removeByHostId(invite.hostId);
+      ref.read(shareInfoProvider.notifier).put(
+            invite.hostId,
+            HostShareInfo(ownedByMe: false, ownerEmail: invite.ownerEmail),
+          );
       messenger.showSnackBar(
         SnackBar(content: Text('Added "${invite.summary}" to your hosts.')),
       );
+      runSyncPass(ref).ignore();
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text('Could not accept: $e')));
     }
@@ -167,6 +309,9 @@ class _HostListViewState extends ConsumerState<HostListView> {
     if (sync == null) return;
     try {
       await sync.declineInvitation(invite.hostId);
+      ref
+          .read(pendingInvitationsProvider.notifier)
+          .removeByHostId(invite.hostId);
     } catch (_) {
       /* transient */
     }
@@ -210,13 +355,17 @@ class _HostListViewState extends ConsumerState<HostListView> {
   String _groupOf(Host h) => displayGroup(h.groupName);
 
   Map<String, List<Host>> _grouped(List<Host> hosts) {
+    if (identical(hosts, _cachedSource) && _query == _cachedQuery) {
+      return _cachedGrouped;
+    }
     final q = _query.trim().toLowerCase();
     final filtered = q.isEmpty
         ? [...hosts]
         : hosts.where((h) {
             return h.label.toLowerCase().contains(q) ||
                 h.hostname.toLowerCase().contains(q) ||
-                h.username.toLowerCase().contains(q);
+                h.username.toLowerCase().contains(q) ||
+                _groupOf(h).toLowerCase().contains(q);
           }).toList();
 
     filtered.sort((a, b) {
@@ -230,6 +379,9 @@ class _HostListViewState extends ConsumerState<HostListView> {
     for (final h in filtered) {
       map.putIfAbsent(_groupOf(h), () => []).add(h);
     }
+    _cachedSource = hosts;
+    _cachedQuery = _query;
+    _cachedGrouped = map;
     return map;
   }
 
@@ -239,117 +391,201 @@ class _HostListViewState extends ConsumerState<HostListView> {
     final shareInfo = ref.watch(shareInfoProvider);
     final account = ref.watch(accountControllerProvider).value;
     final signedIn = account is AccountLocked || account is AccountUnlocked;
-
     final invitations = ref.watch(pendingInvitationsProvider);
+    final sessions = ref.watch(sessionsProvider);
+    final openCountByHostId = <String, int>{};
+    for (final s in sessions) {
+      final id = s.request.hostId;
+      if (id != null) {
+        openCountByHostId[id] = (openCountByHostId[id] ?? 0) + 1;
+      }
+    }
 
     // Keep realtime sync alive while this list is shown.
     ref.watch(syncRealtimeProvider);
 
     final syncStatus = ref.watch(syncStatusProvider);
 
-    return Column(
-      children: [
-        if (!syncStatus.isHealthy) _SyncWarning(status: syncStatus),
-        for (final invite in invitations)
-          _InvitationCard(
-            invite: invite,
-            onAccept: () => _acceptInvite(invite),
-            onDecline: () => _declineInvite(invite),
-          ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-          child: TextField(
-            focusNode: widget.searchFocusNode,
-            decoration: InputDecoration(
-              isDense: true,
-              prefixIcon: const Icon(Icons.search),
-              hintText: 'Search by name, address or user',
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(24),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final hPad = widget.navigateAfterConnect
+            ? math.max(0.0, (constraints.maxWidth - 820) / 2)
+            : 0.0;
+        return Column(
+          children: [
+            if (!syncStatus.isHealthy) _SyncWarning(status: syncStatus),
+            for (final invite in invitations)
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: hPad),
+                child: _InvitationCard(
+                  invite: invite,
+                  onAccept: () => _acceptInvite(invite),
+                  onDecline: () => _declineInvite(invite),
+                ),
+              ),
+            Padding(
+              padding: EdgeInsets.fromLTRB(12 + hPad, 8, 12 + hPad, 8),
+              child: Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onKeyEvent: _onSearchKeyEvent,
+                child: TextField(
+                  controller: _searchController,
+                  focusNode: widget.searchFocusNode,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    prefixIcon: const Icon(Icons.search),
+                    hintText: 'Search by name, address, user or group',
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(24),
+                    ),
+                    suffixIcon: _query.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear search',
+                            icon: const Icon(Icons.clear, size: 18),
+                            onPressed: _clearSearch,
+                          ),
+                  ),
+                  onChanged: (v) => setState(() {
+                    _query = v;
+                    _highlightedIndex = -1;
+                  }),
+                  onSubmitted: (_) => _submitSearch(),
+                ),
               ),
             ),
-            onChanged: (v) => setState(() => _query = v),
-            onSubmitted: (_) => _submitSearch(),
-          ),
-        ),
-        Expanded(
-          child: hosts.when(
-            loading: () => const Center(child: CircularProgressIndicator()),
-            error: (e, _) => Center(child: Text('Error: $e')),
-            data: (list) {
-              final typed = parseAddress(_query);
-              if (list.isEmpty && typed == null) return const _EmptyState();
-              final grouped = _grouped(list);
+            Expanded(
+              child: hosts.when(
+                loading: () => const Center(child: CircularProgressIndicator()),
+                error: (e, _) => Center(child: Text('Error: $e')),
+                data: (list) {
+                  final typed = parseAddress(_query);
+                  if (list.isEmpty && typed == null) return const _EmptyState();
+                  final grouped = _grouped(list);
+                  final byId = {for (final h in list) h.id: h};
 
-              Widget tile(Host host) => _HostTile(
-                host: host,
-                share: shareInfo[host.id],
-                signedIn: signedIn,
-                onTap: () => _connect(host),
-                onEdit: () => context.pushNamed('editHost', extra: host),
-                onDelete: () => _confirmDelete(host),
-                onShare: () => showShareHostSheet(context, host),
-                onCopy: () => _copyHost(host),
-                onHistory: () => showHistorySheet(context, host),
-              );
+                  // Recent hosts only while not searching: a search already
+                  // narrows the list, and showing a host twice would confuse.
+                  final recent = _query.trim().isEmpty
+                      ? recentIds(ref.watch(recentHostsProvider), byId.keys)
+                      : const <String>[];
 
-              // Recent hosts only while not searching: a search already
-              // narrows the list, and showing a host twice would confuse.
-              final byId = {for (final h in list) h.id: h};
-              final recent = _query.trim().isEmpty
-                  ? recentIds(ref.watch(recentHostsProvider), byId.keys)
-                  : const <String>[];
+                  if (grouped.isEmpty && typed == null) {
+                    return const Center(
+                      child: Text('Nothing matches your search.'),
+                    );
+                  }
 
-              if (grouped.isEmpty && typed == null) {
-                return const Center(
-                  child: Text('Nothing matches your search.'),
-                );
-              }
-              return ListView(
-                children: [
-                  if (typed != null)
-                    _ConnectTypedTile(address: typed, onTap: _connectTyped),
-                  if (recent.isNotEmpty) ...[
-                    const _SectionHeader(icon: Icons.history, title: 'Recent'),
-                    for (final id in recent) tile(byId[id]!),
-                    const Divider(height: 16),
-                  ],
-                  for (final entry in grouped.entries) ...[
-                    _GroupHeader(
-                      name: entry.key,
-                      count: entry.value.length,
-                      collapsed: _collapsed.contains(entry.key),
-                      onTap: () => setState(() {
-                        if (!_collapsed.remove(entry.key)) {
-                          _collapsed.add(entry.key);
-                        }
-                      }),
-                      // Share every host in this group that the user owns.
-                      onShareGroup:
-                          (signedIn &&
-                              entry.value.any(
-                                (h) => shareInfo[h.id]?.ownedByMe ?? true,
-                              ))
-                          ? () => showShareGroupSheet(
-                              context,
-                              entry.key,
-                              entry.value
-                                  .where(
-                                    (h) => shareInfo[h.id]?.ownedByMe ?? true,
-                                  )
-                                  .toList(),
-                            )
-                          : null,
+                  final items = <_HostListItem>[
+                    if (typed != null) _TypedAddressItem(typed),
+                    if (recent.isNotEmpty) ...[
+                      const _SectionHeaderItem(Icons.history, 'Recent'),
+                      for (final id in recent)
+                        _HostRowItem(host: byId[id]!, navIndex: -1),
+                      const _DividerItem(),
+                    ],
+                  ];
+                  var navIdx = 0;
+                  for (final entry in grouped.entries) {
+                    final collapsed = _collapsed.contains(entry.key);
+                    final canShareGroup = signedIn &&
+                        entry.value.any(
+                          (h) => shareInfo[h.id]?.ownedByMe ?? true,
+                        );
+                    items.add(
+                      _GroupHeaderItem(
+                        name: entry.key,
+                        hosts: entry.value,
+                        collapsed: collapsed,
+                        canShareGroup: canShareGroup,
+                      ),
+                    );
+                    if (!collapsed) {
+                      for (final host in entry.value) {
+                        items.add(_HostRowItem(host: host, navIndex: navIdx++));
+                      }
+                    }
+                  }
+
+                  return ListView.builder(
+                    padding: EdgeInsets.only(
+                      left: hPad,
+                      right: hPad,
+                      bottom: widget.navigateAfterConnect ? 88 : 12,
                     ),
-                    if (!_collapsed.contains(entry.key))
-                      for (final host in entry.value) tile(host),
-                  ],
-                ],
-              );
-            },
-          ),
-        ),
-      ],
+                    itemCount: items.length,
+                    itemBuilder: (context, index) {
+                      final item = items[index];
+                      return switch (item) {
+                        _TypedAddressItem(:final address) => _ConnectTypedTile(
+                            address: address,
+                            onTap: _connectTyped,
+                          ),
+                        _SectionHeaderItem(:final icon, :final title) =>
+                          _SectionHeader(icon: icon, title: title),
+                        _DividerItem() => const Divider(height: 16),
+                        _GroupHeaderItem(
+                          :final name,
+                          :final hosts,
+                          :final collapsed,
+                          :final canShareGroup,
+                        ) =>
+                          _GroupHeader(
+                            name: name,
+                            count: hosts.length,
+                            collapsed: collapsed,
+                            onTap: () => setState(() {
+                              if (!_collapsed.remove(name)) {
+                                _collapsed.add(name);
+                              }
+                            }),
+                            onShareGroup: canShareGroup
+                                ? () => showShareGroupSheet(
+                                      context,
+                                      name,
+                                      hosts
+                                          .where(
+                                            (h) =>
+                                                shareInfo[h.id]?.ownedByMe ??
+                                                true,
+                                          )
+                                          .toList(),
+                                    )
+                                : null,
+                          ),
+                        _HostRowItem(:final host, :final navIndex) => _HostTile(
+                            host: host,
+                            share: shareInfo[host.id],
+                            signedIn: signedIn,
+                            jumpHostLabel: host.jumpHostId == null
+                                ? null
+                                : byId[host.jumpHostId]?.label,
+                            hasMissingJump: host.jumpHostId != null &&
+                                !byId.containsKey(host.jumpHostId),
+                            openCount: openCountByHostId[host.id] ?? 0,
+                            compactRow: !widget.navigateAfterConnect,
+                            highlighted:
+                                navIndex >= 0 && navIndex == _highlightedIndex,
+                            onTap: () => _activateHost(host),
+                            onOpenNewTab: () =>
+                                _activateHost(host, forceNewTab: true),
+                            onEdit: () =>
+                                context.pushNamed('editHost', extra: host),
+                            onDelete: () => _confirmDelete(host),
+                            onShare: () => showShareHostSheet(context, host),
+                            onCopy: () => _copyHost(host),
+                            onHistory: () => showHistorySheet(context, host),
+                          ),
+                      };
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -558,10 +794,11 @@ class _GroupHeader extends StatelessWidget {
   }
 }
 
-class _HostTile extends ConsumerWidget {
+class _HostTile extends StatelessWidget {
   const _HostTile({
     required this.host,
     required this.onTap,
+    required this.onOpenNewTab,
     required this.onEdit,
     required this.onDelete,
     required this.onShare,
@@ -569,12 +806,23 @@ class _HostTile extends ConsumerWidget {
     required this.onHistory,
     this.share,
     this.signedIn = false,
+    this.jumpHostLabel,
+    this.hasMissingJump = false,
+    this.openCount = 0,
+    this.compactRow = false,
+    this.highlighted = false,
   });
 
   final Host host;
   final HostShareInfo? share;
   final bool signedIn;
+  final String? jumpHostLabel;
+  final bool hasMissingJump;
+  final int openCount;
+  final bool compactRow;
+  final bool highlighted;
   final VoidCallback onTap;
+  final VoidCallback onOpenNewTab;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
   final VoidCallback onShare;
@@ -582,27 +830,29 @@ class _HostTile extends ConsumerWidget {
   final VoidCallback onHistory;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     final sharedIn = share != null && !share!.ownedByMe;
     final address = host.username.isEmpty
         ? '${host.hostname}:${host.port}'
         : '${host.username}@${host.hostname}:${host.port}';
-    final jumpId = host.jumpHostId;
-    String subtitle;
-    if (jumpId == null) {
-      subtitle = address;
-    } else {
-      final hosts = ref.watch(hostsProvider).asData?.value ?? const <Host>[];
-      final jump = hosts.where((h) => h.id == jumpId).firstOrNull;
-      subtitle = '$address  ·  via ${jump?.label ?? 'missing jump host'}';
+    var subtitle = address;
+    if (host.jumpHostId != null) {
+      subtitle = hasMissingJump
+          ? '$address  ·  via missing jump host'
+          : '$address  ·  via ${jumpHostLabel ?? 'missing jump host'}';
     }
     if (host.persistentSession) subtitle += '  ·  tmux';
 
+    final hasBadges = sharedIn || signedIn;
     final tile = ListTile(
-      // Tapping the row connects. It used to require a double-tap to avoid
-      // accidental connects, but nothing on screen said so — a single tap did
-      // nothing and the list looked broken. A stray connect just opens a tab the
-      // user can close, so discoverability wins.
+      dense: compactRow,
+      contentPadding: compactRow
+          ? const EdgeInsets.only(left: 12, right: 4)
+          : const EdgeInsets.symmetric(horizontal: 16),
+      tileColor:
+          highlighted ? scheme.primaryContainer.withValues(alpha: 0.38) : null,
+      // Tapping the row switches to an open tab or opens a new connection.
       onTap: onTap,
       leading: Icon(
         host.authMethod == AuthMethod.sshKey ? Icons.key : Icons.dns_outlined,
@@ -612,42 +862,59 @@ class _HostTile extends ConsumerWidget {
         children: [
           Flexible(child: Text(host.label, overflow: TextOverflow.ellipsis)),
           if (host.production) ...[
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
             const ProductionBadge(),
           ],
-          if (sharedIn) ...[
-            const SizedBox(width: 8),
-            _ShareChip(
-              icon: Icons.people_alt_outlined,
-              label: 'Shared by ${share!.ownerEmail ?? 'a colleague'}',
-            ),
-          ] else if (signedIn) ...[
-            const SizedBox(width: 8),
-            const _OwnerMark(),
-            if (share?.sharedOut ?? false) ...[
-              const SizedBox(width: 6),
-              const _ShareChip(icon: Icons.ios_share, label: 'Shared'),
-            ],
+          if (openCount > 0) ...[
+            const SizedBox(width: 6),
+            _OpenBadge(count: openCount),
           ],
         ],
       ),
-      subtitle: Text(subtitle),
+      subtitle: hasBadges
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(subtitle, overflow: TextOverflow.ellipsis),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (sharedIn)
+                      _ShareChip(
+                        icon: Icons.people_alt_outlined,
+                        label:
+                            'Shared by ${share!.ownerEmail ?? 'a colleague'}',
+                      )
+                    else ...[
+                      const _OwnerMark(),
+                      if (share?.sharedOut ?? false)
+                        const _ShareChip(icon: Icons.ios_share, label: 'Shared'),
+                    ],
+                  ],
+                ),
+              ],
+            )
+          : Text(subtitle, overflow: TextOverflow.ellipsis),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // A visible Connect action, so the primary thing you can do with a
-          // host is obvious from the row itself instead of having to be guessed.
-          IconButton(
-            tooltip: 'Connect',
-            icon: const Icon(Icons.play_arrow),
-            // Compact so the row still fits the 300px terminal sidebar.
-            visualDensity: VisualDensity.compact,
-            onPressed: onTap,
-          ),
+          if (!compactRow)
+            IconButton(
+              tooltip: openCount > 0 ? 'Switch to tab' : 'Connect',
+              icon: const Icon(Icons.play_arrow),
+              visualDensity: VisualDensity.compact,
+              onPressed: onTap,
+            ),
           PopupMenuButton<String>(
             tooltip: 'More actions',
             onSelected: (v) {
               switch (v) {
+                case 'new_tab':
+                  onOpenNewTab();
                 case 'edit':
                   onEdit();
                 case 'share':
@@ -662,57 +929,110 @@ class _HostTile extends ConsumerWidget {
             },
             // Icons let the menu be scanned by shape rather than read word by
             // word, and make the destructive entry stand out.
-            itemBuilder: (context) => sharedIn
-                ? const [
-                    PopupMenuItem(
-                      value: 'copy',
-                      child: _MenuRow(
-                        icon: Icons.copy_all_outlined,
-                        label: 'Copy to my hosts',
-                      ),
-                    ),
-                  ]
-                : [
-                    const PopupMenuItem(
-                      value: 'edit',
-                      child: _MenuRow(icon: Icons.edit_outlined, label: 'Edit'),
-                    ),
-                    const PopupMenuItem(
-                      value: 'share',
-                      child: _MenuRow(
-                        icon: Icons.person_add_alt,
-                        label: 'Share with a colleague…',
-                      ),
-                    ),
-                    const PopupMenuItem(
-                      value: 'copy',
-                      child: _MenuRow(
-                        icon: Icons.copy_all_outlined,
-                        label: 'Duplicate',
-                      ),
-                    ),
-                    const PopupMenuItem(
-                      value: 'history',
-                      child: _MenuRow(
-                        icon: Icons.history,
-                        label: 'Change history',
-                      ),
-                    ),
-                    PopupMenuItem(
-                      value: 'delete',
-                      child: _MenuRow(
-                        icon: Icons.delete_outline,
-                        label: 'Delete',
-                        color: Theme.of(context).colorScheme.error,
-                      ),
-                    ),
-                  ],
+            itemBuilder: (context) => [
+              if (openCount > 0)
+                const PopupMenuItem(
+                  value: 'new_tab',
+                  child: _MenuRow(
+                    icon: Icons.add_box_outlined,
+                    label: 'Open in new tab',
+                  ),
+                ),
+              if (sharedIn)
+                const PopupMenuItem(
+                  value: 'copy',
+                  child: _MenuRow(
+                    icon: Icons.copy_all_outlined,
+                    label: 'Copy to my hosts',
+                  ),
+                )
+              else ...[
+                const PopupMenuItem(
+                  value: 'edit',
+                  child: _MenuRow(icon: Icons.edit_outlined, label: 'Edit'),
+                ),
+                const PopupMenuItem(
+                  value: 'share',
+                  child: _MenuRow(
+                    icon: Icons.person_add_alt,
+                    label: 'Share with a colleague…',
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: 'copy',
+                  child: _MenuRow(
+                    icon: Icons.copy_all_outlined,
+                    label: 'Duplicate',
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: 'history',
+                  child: _MenuRow(
+                    icon: Icons.history,
+                    label: 'Change history',
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'delete',
+                  child: _MenuRow(
+                    icon: Icons.delete_outline,
+                    label: 'Delete',
+                    color: scheme.error,
+                  ),
+                ),
+              ],
+            ],
           ),
         ],
       ),
     );
 
     return MouseRegion(cursor: SystemMouseCursors.click, child: tile);
+  }
+}
+
+/// Compact indicator showing that one or more tabs are already open for a host.
+class _OpenBadge extends StatelessWidget {
+  const _OpenBadge({required this.count});
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: count == 1 ? 'Connected' : '$count open tabs',
+      child: Container(
+        padding: EdgeInsets.symmetric(horizontal: count > 1 ? 5 : 0, vertical: 1),
+        decoration: BoxDecoration(
+          color: Colors.green.withValues(alpha: count > 1 ? 0.18 : 0.0),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration: const BoxDecoration(
+                color: Colors.green,
+                shape: BoxShape.circle,
+              ),
+            ),
+            if (count > 1) ...[
+              const SizedBox(width: 3),
+              Text(
+                '$count',
+                style: const TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.green,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 }
 

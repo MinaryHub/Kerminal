@@ -47,6 +47,10 @@ class TerminalTabsPage extends ConsumerStatefulWidget {
 class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
   final _scaffoldKey = GlobalKey<ScaffoldState>();
 
+  /// Preserves the live terminal stack (and its controllers/scroll state) when
+  /// the window crosses the compact/wide responsive breakpoint.
+  final _stackKey = GlobalKey();
+
   /// Per-session keys on the tab widgets, used to scroll the active tab into
   /// view. Pruned in [build] as sessions close.
   final _tabKeys = <String, GlobalKey>{};
@@ -55,16 +59,35 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
   bool _sidebarVisible = true;
 
   /// Sidebar width while its border is being dragged; null otherwise (the
-  /// saved width from settings is used).
-  double? _draggingWidth;
+  /// saved width from settings is used). Held in a [ValueNotifier] so dragging
+  /// never rebuilds the entire workspace or inactive terminals.
+  final _draggingWidth = ValueNotifier<double?>(null);
 
   /// The host list's search box, focused by ⌘T / Ctrl+Shift+T.
   final _searchFocus = FocusNode(debugLabel: 'host search');
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _consumePendingActiveSession(ref.read(activeSessionIdProvider));
+    });
+  }
+
+  @override
   void dispose() {
+    _draggingWidth.dispose();
     _searchFocus.dispose();
     super.dispose();
+  }
+
+  void _consumePendingActiveSession(String? id) {
+    if (id == null) return;
+    final sessions = ref.read(sessionsProvider);
+    final idx = sessions.indexWhere((s) => s.id == id);
+    ref.read(activeSessionIdProvider.notifier).set(null);
+    if (idx >= 0) _select(idx);
   }
 
   GlobalKey _tabKey(String id) => _tabKeys.putIfAbsent(id, () => GlobalKey());
@@ -95,6 +118,14 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<String?>(activeSessionIdProvider, (_, next) {
+      if (next != null) {
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _consumePendingActiveSession(next);
+        });
+      }
+    });
+
     final sessions = ref.watch(sessionsProvider);
 
     if (sessions.isEmpty) {
@@ -143,9 +174,9 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
 
   // ---------------------------------------------------------------- layouts
 
-  /// Phone layout: host list in a drawer, tabs on their own full-width row.
+  /// Phone layout: host list in a drawer, single compact app bar carrying the
+  /// tab strip and primary actions to maximize vertical terminal space.
   Widget _compactLayout(List<TerminalSession> sessions, int index) {
-    final active = sessions[index];
     return Scaffold(
       key: _scaffoldKey,
       drawer: Drawer(
@@ -157,87 +188,66 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
               _scaffoldKey.currentState?.closeDrawer();
               _select(ref.read(sessionsProvider).length - 1);
             },
+            onSelectSession: (i) {
+              _scaffoldKey.currentState?.closeDrawer();
+              _select(i);
+            },
           ),
         ),
       ),
       appBar: AppBar(
+        toolbarHeight: 48,
         titleSpacing: 0,
-        // Tapping the title opens the session picker — the reliable way to
-        // switch when many tabs are open.
-        title: InkWell(
-          onTap: () => _showSessionPicker(index),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(
-                  child: Text(
-                    active.request.displayName,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 16),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  '${index + 1}/${sessions.length}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                const Icon(Icons.arrow_drop_down, size: 20),
-              ],
-            ),
+        title: SizedBox(
+          height: 44,
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: _tabStrip(sessions, index, compact: true),
           ),
         ),
         actions: [
           IconButton(
-            tooltip: 'Sessions',
+            tooltip: 'Add server',
+            icon: const Icon(Icons.add, size: 20),
+            visualDensity: VisualDensity.compact,
+            onPressed: () => context.pushNamed('newHost'),
+          ),
+          IconButton(
+            tooltip: 'Sessions (${index + 1}/${sessions.length})',
             icon: Badge(
               label: Text('${sessions.length}'),
               isLabelVisible: sessions.length > 1,
-              child: const Icon(Icons.tab_outlined),
+              child: const Icon(Icons.tab_outlined, size: 20),
             ),
+            visualDensity: VisualDensity.compact,
             onPressed: () => _showSessionPicker(index),
           ),
           IconButton(
             tooltip: 'Settings',
-            icon: const Icon(Icons.settings_outlined),
+            icon: const Icon(Icons.settings_outlined, size: 20),
+            visualDensity: VisualDensity.compact,
             onPressed: () => context.pushNamed('settings'),
           ),
         ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(44),
-          child: SizedBox(
-            height: 44,
-            child: Row(
-              children: [
-                Expanded(child: _tabStrip(sessions, index, compact: true)),
-                // Pinned (doesn't scroll away with the strip), mirroring the
-                // "+ at the right of the tabs" affordance on desktop.
-                IconButton(
-                  tooltip: 'Add host',
-                  icon: const Icon(Icons.add, size: 20),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => context.pushNamed('newHost'),
-                ),
-              ],
-            ),
-          ),
-        ),
       ),
       // A quick sideways swipe across the terminal switches tabs.
       body: _SwipeToSwitch(
         onNext: () => _cycle(1),
         onPrevious: () => _cycle(-1),
-        child: _terminalStack(sessions, index),
+        child: _terminalStack(sessions, index, compact: true),
       ),
     );
   }
 
   /// Desktop/tablet layout: inline sidebar, tabs in the app bar title.
   Widget _wideLayout(List<TerminalSession> sessions, int index) {
+    final stack = _terminalStack(sessions, index, compact: false);
+    final sidebar = HostListView(
+      navigateAfterConnect: false,
+      searchFocusNode: _searchFocus,
+      onConnected: () => _select(ref.read(sessionsProvider).length - 1),
+      onSelectSession: _select,
+    );
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
@@ -277,47 +287,53 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
           );
           final saved =
               ref.watch(settingsProvider.select((s) => s.sidebarWidth));
-          final width = (_draggingWidth ?? saved)
-              .clamp(AppSettings.minSidebarWidth, maxWidth);
-          return Row(
-            children: [
-              if (_sidebarVisible) ...[
-                SizedBox(
-                  width: width,
-                  child: HostListView(
-                    navigateAfterConnect: false,
-                    searchFocusNode: _searchFocus,
-                    onConnected: () =>
-                        _select(ref.read(sessionsProvider).length - 1),
-                  ),
-                ),
-                _SidebarResizeHandle(
-                  onDrag: (dx) => setState(() {
-                    _draggingWidth = ((_draggingWidth ?? width) + dx)
-                        .clamp(AppSettings.minSidebarWidth, maxWidth);
-                  }),
-                  onDragEnd: () {
-                    final w = _draggingWidth;
-                    if (w != null) {
-                      ref.read(settingsProvider.notifier).setSidebarWidth(w);
-                    }
-                    setState(() => _draggingWidth = null);
-                  },
-                  onReset: () => ref
-                      .read(settingsProvider.notifier)
-                      .setSidebarWidth(AppSettings.defaultSidebarWidth),
-                ),
-              ],
-              Expanded(child: _terminalStack(sessions, index)),
-            ],
+          return ValueListenableBuilder<double?>(
+            valueListenable: _draggingWidth,
+            child: stack,
+            builder: (context, dragging, terminalChild) {
+              final width = (dragging ?? saved)
+                  .clamp(AppSettings.minSidebarWidth, maxWidth);
+              return Row(
+                children: [
+                  if (_sidebarVisible) ...[
+                    SizedBox(width: width, child: sidebar),
+                    _SidebarResizeHandle(
+                      onDrag: (dx) {
+                        _draggingWidth.value =
+                            ((_draggingWidth.value ?? width) + dx)
+                                .clamp(AppSettings.minSidebarWidth, maxWidth);
+                      },
+                      onDragEnd: () {
+                        final w = _draggingWidth.value;
+                        if (w != null) {
+                          ref
+                              .read(settingsProvider.notifier)
+                              .setSidebarWidth(w);
+                        }
+                        _draggingWidth.value = null;
+                      },
+                      onReset: () => ref
+                          .read(settingsProvider.notifier)
+                          .setSidebarWidth(AppSettings.defaultSidebarWidth),
+                    ),
+                  ],
+                  Expanded(child: terminalChild!),
+                ],
+              );
+            },
           );
         },
       ),
     );
   }
 
-  Widget _terminalStack(List<TerminalSession> sessions, int index) {
+  Widget _terminalStack(
+    List<TerminalSession> sessions,
+    int index, {
+    required bool compact,
+  }) {
     return IndexedStack(
+      key: _stackKey,
       index: index,
       children: [
         for (var i = 0; i < sessions.length; i++)
@@ -326,6 +342,7 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
             session: sessions[i],
             accent: sessionAccentFor(sessions[i].request, i),
             active: i == index,
+            compact: compact,
             onWorkspaceKey: _onWorkspaceKey,
           ),
       ],
@@ -375,9 +392,13 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
       accent: sessionAccentFor(session.request, i),
       selected: i == index,
       compact: compact,
+      hasOthers: sessions.length > 1,
       onTap: () => _select(i),
       onClose: () => _close(session.id, sessions.length),
+      onCloseOthers: () => _closeOthers(session.id),
       onDuplicate: () => _duplicate(session),
+      onReconnect: () =>
+          ref.read(sessionsProvider.notifier).reconnect(session.id),
     );
 
     final feedback = Material(
@@ -577,6 +598,45 @@ class _TerminalTabsPageState extends ConsumerState<TerminalTabsPage> {
       _select(_index.clamp(0, count - 2));
     }
   }
+
+  Future<void> _closeOthers(String keepId) async {
+    final others = ref
+        .read(sessionsProvider)
+        .where((s) => s.id != keepId)
+        .toList();
+    if (others.isEmpty) return;
+    final connectedOthers =
+        others.where((s) => s.controller.isConnected).length;
+    if (connectedOthers > 0) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text('Close ${others.length} other tab(s)?'),
+          content: Text(
+            '$connectedOthers active connection${connectedOthers == 1 ? '' : 's'} '
+            'will be closed (tmux sessions keep running on their servers).',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Close others'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
+    final notifier = ref.read(sessionsProvider.notifier);
+    for (final s in others) {
+      notifier.close(s.id);
+    }
+    _select(0);
+  }
 }
 
 class _Tab extends StatelessWidget {
@@ -586,7 +646,10 @@ class _Tab extends StatelessWidget {
     required this.selected,
     required this.onTap,
     required this.onClose,
+    required this.onCloseOthers,
     required this.onDuplicate,
+    required this.onReconnect,
+    this.hasOthers = false,
     this.compact = false,
   });
 
@@ -594,12 +657,15 @@ class _Tab extends StatelessWidget {
   final Color accent;
   final bool selected;
   final bool compact;
+  final bool hasOthers;
   final VoidCallback onTap;
   final VoidCallback onClose;
+  final VoidCallback onCloseOthers;
   final VoidCallback onDuplicate;
+  final VoidCallback onReconnect;
 
   Future<void> _showContextMenu(BuildContext context, Offset position) async {
-    final selected = await showMenu<String>(
+    final choice = await showMenu<String>(
       context: context,
       position: RelativeRect.fromLTRB(
         position.dx,
@@ -607,8 +673,17 @@ class _Tab extends StatelessWidget {
         position.dx,
         position.dy,
       ),
-      items: const [
-        PopupMenuItem(
+      items: [
+        const PopupMenuItem(
+          value: 'reconnect',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.refresh),
+            title: Text('Reconnect'),
+          ),
+        ),
+        const PopupMenuItem(
           value: 'duplicate',
           child: ListTile(
             dense: true,
@@ -617,7 +692,18 @@ class _Tab extends StatelessWidget {
             title: Text('Duplicate'),
           ),
         ),
-        PopupMenuItem(
+        if (hasOthers)
+          const PopupMenuItem(
+            value: 'close_others',
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.tab_unselected),
+              title: Text('Close other tabs'),
+            ),
+          ),
+        const PopupMenuDivider(),
+        const PopupMenuItem(
           value: 'close',
           child: ListTile(
             dense: true,
@@ -628,10 +714,15 @@ class _Tab extends StatelessWidget {
         ),
       ],
     );
-    if (selected == 'duplicate') {
-      onDuplicate();
-    } else if (selected == 'close') {
-      onClose();
+    switch (choice) {
+      case 'reconnect':
+        onReconnect();
+      case 'duplicate':
+        onDuplicate();
+      case 'close_others':
+        onCloseOthers();
+      case 'close':
+        onClose();
     }
   }
 
